@@ -206,7 +206,10 @@ const ResultChannelPlot = ({
       }
     } else if (scanParameters.length === 2) {
       const [xScan, yScan] = scanParameters;
-      const timestamps = (timestampEntry?.scanValues ?? []) as string[];
+      const timestamps = (experimentData.scan_parameters["timestamp"] ?? {}) as Record<
+        string,
+        string
+      >;
 
       const xCategories = xScan.realtime
         ? undefined
@@ -215,18 +218,22 @@ const ResultChannelPlot = ({
         ? undefined
         : [...new Set(yScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
 
-      // The result channels are stored together, so they have the same data points
-      // and one set of positions serves all of them.
+      // The result channels are stored together, so they share their data point
+      // indices and one set of positions serves all of them.
       const { points, sweepLabels } = build2DHeatmapData(
         { realtime: xScan.realtime, scanValues: xScan.scan_values },
         { realtime: yScan.realtime, scanValues: yScan.scan_values },
-        resultChannels[0]?.data.length ?? 0,
+        Object.keys(rawResultChannels[resultChannels[0]?.name] ?? {}).map(Number),
         timestamps,
       );
-      const series = resultChannels.map(({ name, data }) => ({
+      const series = resultChannels.map(({ name }) => ({
         name,
         type: "heatmap",
-        data: points.map((point) => [point.x, point.y, data[point.index]]),
+        data: points.map((point) => [
+          point.x,
+          point.y,
+          rawResultChannels[name][point.index],
+        ]),
         emphasis: { itemStyle: { borderColor: "#333", borderWidth: 1 } },
         animation: false,
         progressive: 0,
