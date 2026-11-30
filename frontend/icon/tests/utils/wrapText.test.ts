@@ -27,8 +27,26 @@ describe("wrapText", () => {
   });
 
   it("cuts off what does not fit into the allowed lines", () => {
-    const lines = wrapText("aaaa.bbbb.cccc.dddd.eeee", 10, 2, measure);
-    expect(lines).toEqual(["aaaa.bbbb.", "cccc.dd..."]);
-    expect(lines.every((line) => measure(line) <= 10)).toBe(true);
+    expect(wrapText("aaaa.bbbb.cccc.dddd.eeee", 10, 2, measure)).toEqual([
+      "aaaa.bbbb.",
+      "cccc.dd...",
+    ]);
+    expect(wrapText("aaaa.bbbb.cccc", 10, 1, measure)).toEqual(["aaaa.bb..."]);
+  });
+
+  it("keeps the space between words on the line that is cut off", () => {
+    expect(wrapText("aaa bbb ccc dddddddd", 8, 2, measure)).toEqual([
+      "aaa bbb",
+      "ccc d...",
+    ]);
+  });
+
+  it("never returns more lines than allowed, however narrow", () => {
+    for (const width of [-5, 0, 1, 2])
+      expect(wrapText("a.long_parameter name", width, 3, measure).length).toBe(3);
+  });
+
+  it("returns no line for an empty text", () => {
+    expect(wrapText("", 10, 3, measure)).toEqual([]);
   });
 });

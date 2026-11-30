@@ -105,25 +105,25 @@ const measureAxisName = (text: string): number => {
  * than their axes. The grid keeps the axis names inside the canvas, a longer name
  * would therefore squeeze the plot area.
  *
- * @param chartWidth Width of the canvas in pixels
- * @param gridRight Right margin of the grid in pixels
+ * @param chartWidth Width of the canvas in pixels, its height is `CHART_HEIGHT`
+ * @param grid Margins of the grid in pixels
  */
 export const wrapAxisNames = (
   names: { x?: string; y?: string },
   chartWidth: number,
-  gridRight: number = CHART_GRID.right,
+  grid: { left: number; right: number; top: number; bottom: number },
 ): { x?: string; y?: string } => {
   const wrap = (name: string | undefined, maxWidth: number) =>
     name === undefined
       ? undefined
       : wrapText(name, maxWidth, AXIS_NAME_MAX_LINES, measureAxisName);
 
-  const x = wrap(names.x, chartWidth - CHART_GRID.left - gridRight - Y_AXIS_WIDTH);
+  const x = wrap(names.x, chartWidth - grid.left - grid.right - Y_AXIS_WIDTH);
   const y = wrap(
     names.y,
     CHART_HEIGHT -
-      CHART_GRID.top -
-      CHART_GRID.bottom -
+      grid.top -
+      grid.bottom -
       X_TICK_LABELS_HEIGHT -
       (x?.length ?? 1) * AXIS_NAME_LINE_HEIGHT,
   );

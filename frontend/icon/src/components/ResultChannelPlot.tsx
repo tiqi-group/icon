@@ -8,6 +8,7 @@ import { ScanParameter } from "../types/ScanParameter";
 import {
   CHART_AXIS_NAME,
   CHART_GRID,
+  CHART_HEIGHT,
   CHART_LEGEND,
   CHART_TEXT_STYLE,
   chartTitle,
@@ -39,7 +40,9 @@ const NO_SCAN_PARAMETERS: ScanParameter[] = [];
 const NO_FITS: Record<string, FitResult> = {};
 
 /** Leaves room on the right of a 2D plot for the colour bar and its labels */
-const HEATMAP_GRID_RIGHT = 88;
+const HEATMAP_GRID = { ...CHART_GRID, right: 88 } as const;
+
+const CHART_STYLE = { height: CHART_HEIGHT } as const;
 
 const formatAxisLabel = (value: string): string => {
   const num = parseFloat(value);
@@ -80,15 +83,16 @@ const ResultChannelPlot = ({
 
   const is2D = scanParameters.length === 2;
 
-  // Long names are wrapped to the size of the chart. They are strings, so that
-  // resizing the chart only recomputes the option when a name wraps differently.
+  // Long names are wrapped to the size of the chart. The option depends on the
+  // wrapped names instead of the width, so that resizing the chart only recomputes
+  // it when a name wraps differently.
   const { x: xAxisName, y: yAxisName } = useMemo(() => {
     const names = {
       x: scanParameters[0]?.name,
       y: is2D ? scanParameters[1].name : undefined,
     };
     if (chartWidth === null) return names;
-    return wrapAxisNames(names, chartWidth, is2D ? HEATMAP_GRID_RIGHT : undefined);
+    return wrapAxisNames(names, chartWidth, is2D ? HEATMAP_GRID : CHART_GRID);
   }, [scanParameters, is2D, chartWidth]);
 
   // Take main device for now:
@@ -315,7 +319,7 @@ const ResultChannelPlot = ({
           selectedMode: "single",
           selected: legendSelected,
         },
-        grid: { ...CHART_GRID, right: HEATMAP_GRID_RIGHT },
+        grid: HEATMAP_GRID,
         tooltip: {
           trigger: "item",
           formatter: (params: {
@@ -535,7 +539,12 @@ const ResultChannelPlot = ({
           </div>
         )
       ) : (
-        <ReactECharts option={option} loading={loading} onChartReady={updateChart} />
+        <ReactECharts
+          option={option}
+          loading={loading}
+          onChartReady={updateChart}
+          style={CHART_STYLE}
+        />
       )}
     </>
   );
