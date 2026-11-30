@@ -21,6 +21,7 @@ FitFunctionType = Literal[
     "poly2",
     "harmonic",
     "damped_harmonic",
+    "sinc2",
 ]
 
 _MIN_FWHM_POINTS = 2
@@ -181,6 +182,47 @@ def _damped_harmonic_guess(
     return [hg[0], hg[1], 0.0, hg[2], hg[3]]
 
 
+# Full width at half maximum of sinc(u)^2, in units of its first zero.
+_SINC2_FWHM = 0.8859
+_EDGE_FRACTION = 10
+
+
+def _sinc2(
+    x: npt.NDArray[np.float64],
+    y0: float,
+    a: float,
+    x0: float,
+    w: float,
+) -> npt.NDArray[np.float64]:
+    """Sinc squared with its first zeros at x0 - w and x0 + w."""
+    return np.asarray(y0 + a * np.sinc((x - x0) / w) ** 2)
+
+
+def _sinc2_guess(
+    x: npt.NDArray[np.float64],
+    y: npt.NDArray[np.float64],
+) -> list[float]:
+    order = np.argsort(x)
+    xs, ys = x[order], y[order]
+    n_edge = max(1, len(ys) // _EDGE_FRACTION)
+    baseline = float(np.mean(np.concatenate([ys[:n_edge], ys[-n_edge:]])))
+
+    deviation = np.abs(ys - baseline)
+    peak_idx = int(np.argmax(deviation))
+    a = float(ys[peak_idx] - baseline)
+
+    # Only the region connected to the peak, so that noise elsewhere doesn't count
+    above = deviation >= abs(a) / 2.0
+    left = right = peak_idx
+    while left > 0 and above[left - 1]:
+        left -= 1
+    while right < len(ys) - 1 and above[right + 1]:
+        right += 1
+    spacing = float(xs[-1] - xs[0]) / max(len(xs) - 1, 1)
+    w = (float(xs[right] - xs[left]) + spacing) / _SINC2_FWHM
+    return [baseline, a, float(xs[peak_idx]), max(w, 1e-12)]
+
+
 def _propagate(
     jac: npt.NDArray[np.float64],
     pcov: npt.NDArray[np.float64],
@@ -206,17 +248,37 @@ def _poly2_derived(
 _EXTREMUM_EDGE_SIGMAS = 3.0
 
 
+def _list_extrema(
+    kind: str,
+    x_first: float,
+    period: float,
+    x: npt.NDArray[np.float64],
+) -> dict[str, float]:
+    """Extrema from x_first to the end of the data, as `x_<kind>_1`, `x_<kind>_2`, ..."""
+    x_start, x_end = float(np.min(x)), float(np.max(x))
+    # Faster oscillations than one extremum per point are not resolved by the data,
+    # e.g. after a bad fit, and could have any number of extrema.
+    if 2.0 * (x_end - x_start) / period > len(x):
+        return {}
+    # The tolerance keeps an extremum exactly at the end of the data
+    n = int(np.floor((x_end - x_first) / period + 1e-9)) + 1
+    return {f"x_{kind}_{i + 1}": float(x_first + i * period) for i in range(n)}
+
+
 def _oscillation_derived(
     *,
     omega_index: int,
     phi_index: int,
     k_index: int | None = None,
 ) -> DerivedParamsFunc:
-    """Frequency and first maximum / minimum of y0 + exp(k x) a cos(omega x + phi).
+    """Frequency and all maxima / minima of y0 + exp(k x) a cos(omega x + phi).
 
     `x_first_max` and `x_first_min` are the first extrema at or after the start of
-    the fitted data. They are the stationary points theta = atan2(k, omega) (mod pi)
-    of the phase theta = omega x + phi, and maxima where a cos(theta) > 0.
+    the fitted data. `x_max_1`, `x_max_2`, ... and `x_min_1`, `x_min_2`, ... are all
+    the extrema from there to the end of the fitted data.
+
+    Extrema are the stationary points theta = atan2(k, omega) (mod pi) of the phase
+    theta = omega x + phi, and maxima where a cos(theta) > 0.
     """
 
     def derived(
@@ -250,10 +312,9 @@ def _oscillation_derived(
                 jac[k_index] = 1.0 / r2
             return _propagate(jac, pcov)
 
-        for name, theta in (
-            ("x_first_max", theta_max),
-            ("x_first_min", theta_max + np.pi),
-        ):
+        all_values: dict[str, float] = {}
+        all_errors: dict[str, float] = {}
+        for kind, theta in (("max", theta_max), ("min", theta_max + np.pi)):
             any_ext = (theta - phi) / omega
             x_ext = any_ext + period * np.ceil((x_start - any_ext) / period)
             previous = x_ext - period
@@ -263,9 +324,13 @@ def _oscillation_derived(
                 and previous + _EXTREMUM_EDGE_SIGMAS * previous_error >= x_start
             ):
                 x_ext = previous
-            values[name] = float(x_ext)
-            errors[name] = error(x_ext)
-        return values, errors
+            values[f"x_first_{kind}"] = float(x_ext)
+            errors[f"x_first_{kind}"] = error(x_ext)
+
+            listed = _list_extrema(kind, float(x_ext), period, x)
+            all_values.update(listed)
+            all_errors.update({name: error(x_i) for name, x_i in listed.items()})
+        return values | all_values, errors | all_errors
 
     return derived
 
@@ -277,8 +342,8 @@ def _oscillation_derived(
 # 3. (Optional) Define _my_model_derived(popt, pcov, x) -> (values, errors)  if the
 #    model has useful derived quantities (e.g. vertex from quadratic coefficients),
 #    see FitModel.derived_params. _propagate gives the error from the gradient.
-# 4. Add an entry to FIT_MODELS below. The param_names order must match the
-#    function signature. default_update_param is the fitted value pre-filled
+# 4. Add the name to FitFunctionType and an entry to FIT_MODELS below. The
+#    param_names order must match the function signature. default_update_param is the fitted value pre-filled
 #    in the "Update Parameter" UI (can be a derived param name).
 # 5. Add the model name to FIT_TYPES, FIT_PARAM_NAMES, and
 #    FIT_DEFAULT_UPDATE_PARAM in frontend/icon/src/utils/fitFunctions.ts.
@@ -307,15 +372,21 @@ FIT_MODELS: dict[str, FitModel] = {
     "harmonic": FitModel(
         func=_harmonic,
         param_names=["y0", "a", "omega", "phi"],
-        default_update_param="f",
+        default_update_param="f_kHz",
         guess=_harmonic_guess,
         derived_params=_oscillation_derived(omega_index=2, phi_index=3),
     ),
     "damped_harmonic": FitModel(
         func=_damped_harmonic,
         param_names=["y0", "a", "k", "omega", "phi"],
-        default_update_param="f",
+        default_update_param="f_kHz",
         guess=_damped_harmonic_guess,
         derived_params=_oscillation_derived(omega_index=3, phi_index=4, k_index=2),
+    ),
+    "sinc2": FitModel(
+        func=_sinc2,
+        param_names=["y0", "a", "x0", "w"],
+        default_update_param="x0",
+        guess=_sinc2_guess,
     ),
 }

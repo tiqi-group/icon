@@ -80,7 +80,7 @@ class APIService(pydase.DataService):
         """Controller for experiment metadata."""
         self.config = ConfigurationController(on_update=status.request_refresh)
         """Controller for managing and updating the application's configuration."""
-        self.data = ExperimentDataController()
+        self.data = ExperimentDataController(parameters_controller=self.parameters)
         """Controller for accessing stored experiment data."""
         self.scans = ScansController(
             pre_processing_update_queues=pre_processing_event_queues
