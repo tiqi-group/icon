@@ -12,6 +12,7 @@ import {
   CHART_TEXT_STYLE,
   chartTitle,
   chartToolbox,
+  wrapAxisNames,
 } from "../utils/chartLayout";
 import { buildResultChannelChartSeries } from "../utils/buildResultChannelChartSeries";
 import { formatDateTime, formatTime, hasDayBreak } from "../utils/timeUtils";
@@ -36,6 +37,9 @@ interface ResultChannelPlotProps {
 // Stable defaults, so that a missing prop does not recompute the option on every render
 const NO_SCAN_PARAMETERS: ScanParameter[] = [];
 const NO_FITS: Record<string, FitResult> = {};
+
+/** Leaves room on the right of a 2D plot for the colour bar and its labels */
+const HEATMAP_GRID_RIGHT = 88;
 
 const formatAxisLabel = (value: string): string => {
   const num = parseFloat(value);
@@ -67,6 +71,7 @@ const ResultChannelPlot = ({
   hiddenTracesKey,
 }: ResultChannelPlotProps) => {
   const [chart, setChart] = useState<ECharts | null>(null);
+  const [chartWidth, setChartWidth] = useState<number | null>(null);
   const notifications = useNotifications();
 
   const [selectedChannel, setSelectedChannel] = useState<string | undefined>(undefined);
@@ -74,6 +79,17 @@ const ResultChannelPlot = ({
   const [, setTraceHidden, hiddenTraces] = useStoredFlags(hiddenTracesKey);
 
   const is2D = scanParameters.length === 2;
+
+  // Long names are wrapped to the size of the chart. They are strings, so that
+  // resizing the chart only recomputes the option when a name wraps differently.
+  const { x: xAxisName, y: yAxisName } = useMemo(() => {
+    const names = {
+      x: scanParameters[0]?.name,
+      y: is2D ? scanParameters[1].name : undefined,
+    };
+    if (chartWidth === null) return names;
+    return wrapAxisNames(names, chartWidth, is2D ? HEATMAP_GRID_RIGHT : undefined);
+  }, [scanParameters, is2D, chartWidth]);
 
   // Take main device for now:
   const rawResultChannels =
@@ -161,7 +177,7 @@ const ResultChannelPlot = ({
       }));
     } else if (scanParameters.length === 1) {
       xAxis.type = "value";
-      xAxis.name = scanParameters[0].name;
+      xAxis.name = xAxisName;
       xAxis.axisLabel = { formatter: formatAxisLabel };
 
       const ordinaryScanEntry = scanInfo.find((param) => param.name !== "timestamp");
@@ -299,8 +315,7 @@ const ResultChannelPlot = ({
           selectedMode: "single",
           selected: legendSelected,
         },
-        // leave room on the right for the colour bar and its labels
-        grid: { ...CHART_GRID, right: 88 },
+        grid: { ...CHART_GRID, right: HEATMAP_GRID_RIGHT },
         tooltip: {
           trigger: "item",
           formatter: (params: {
@@ -327,7 +342,7 @@ const ResultChannelPlot = ({
           },
         },
         xAxis: {
-          name: xScan.name,
+          name: xAxisName,
           type: "category",
           ...CHART_AXIS_NAME,
           ...(xCategories ? { data: xCategories } : {}),
@@ -336,7 +351,7 @@ const ResultChannelPlot = ({
             : categoryAxisProps),
         },
         yAxis: {
-          name: yScan.name,
+          name: yAxisName,
           type: "category",
           ...CHART_AXIS_NAME,
           ...(yCategories ? { data: yCategories } : {}),
@@ -415,14 +430,26 @@ const ResultChannelPlot = ({
     selectedChannel,
     chart,
     notifications.show,
+    xAxisName,
+    yAxisName,
   ]);
 
   const updateChart = useCallback(
     (chart: ECharts) => {
       setChart(chart);
+      setChartWidth(chart.getWidth());
     },
     [setChart],
   );
+
+  useEffect(() => {
+    if (!chart) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setChartWidth(Math.round(entry.contentRect.width)),
+    );
+    observer.observe(chart.getDom());
+    return () => observer.disconnect();
+  }, [chart]);
 
   useEffect(() => {
     if (!chart || !onChartClick) return;

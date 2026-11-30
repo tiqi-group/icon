@@ -1,6 +1,7 @@
 import type { ECharts } from "echarts/core";
 import type { ShowNotification } from "@toolpad/core";
 import { copyEChartsToClipboard } from "./copyEChartsToClipboard";
+import { wrapText } from "./wrapText";
 
 /**
  * Layout shared by all plots of the job view.
@@ -72,9 +73,59 @@ export const CHART_GRID = {
   outerBoundsContain: "all",
 } as const;
 
+const AXIS_NAME_LINE_HEIGHT = 14;
+
 /** Axis name placement: the name is kept just outside the tick labels. */
 export const CHART_AXIS_NAME = {
   nameLocation: "middle",
   nameGap: 8,
   nameMoveOverlap: true,
+  nameTextStyle: { lineHeight: AXIS_NAME_LINE_HEIGHT },
 } as const;
+
+const AXIS_NAME_MAX_LINES = 3;
+/** Height of the tick labels below the plot area and the gaps around them */
+const X_TICK_LABELS_HEIGHT = 30;
+/** Usual width of the y axis name and tick labels left of the plot area */
+const Y_AXIS_WIDTH = 80;
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+
+const measureAxisName = (text: string): number => {
+  if (measureContext === undefined) {
+    measureContext = document.createElement("canvas").getContext("2d");
+    if (measureContext)
+      measureContext.font = `${CHART_TEXT_STYLE.fontSize}px ${CHART_TEXT_STYLE.fontFamily}`;
+  }
+  return measureContext?.measureText(text).width ?? text.length * 7;
+};
+
+/**
+ * Wraps the axis names of a plot onto several lines, so that they are not longer
+ * than their axes. The grid keeps the axis names inside the canvas, a longer name
+ * would therefore squeeze the plot area.
+ *
+ * @param chartWidth Width of the canvas in pixels
+ * @param gridRight Right margin of the grid in pixels
+ */
+export const wrapAxisNames = (
+  names: { x?: string; y?: string },
+  chartWidth: number,
+  gridRight: number = CHART_GRID.right,
+): { x?: string; y?: string } => {
+  const wrap = (name: string | undefined, maxWidth: number) =>
+    name === undefined
+      ? undefined
+      : wrapText(name, maxWidth, AXIS_NAME_MAX_LINES, measureAxisName);
+
+  const x = wrap(names.x, chartWidth - CHART_GRID.left - gridRight - Y_AXIS_WIDTH);
+  const y = wrap(
+    names.y,
+    CHART_HEIGHT -
+      CHART_GRID.top -
+      CHART_GRID.bottom -
+      X_TICK_LABELS_HEIGHT -
+      (x?.length ?? 1) * AXIS_NAME_LINE_HEIGHT,
+  );
+  return { x: x?.join("\n"), y: y?.join("\n") };
+};
