@@ -14,7 +14,7 @@ import {
   chartToolbox,
 } from "../utils/chartLayout";
 import { buildResultChannelChartSeries } from "../utils/buildResultChannelChartSeries";
-import { build2DHeatmapData, HeatmapPoint } from "../utils/build2DHeatmapData";
+import { build2DHeatmapData } from "../utils/build2DHeatmapData";
 import { formatDateTime, formatTime, hasDayBreak } from "../utils/timeUtils";
 import { useStoredFlags } from "../hooks/useStoredFlags";
 
@@ -207,7 +207,6 @@ const ResultChannelPlot = ({
     } else if (scanParameters.length === 2) {
       const [xScan, yScan] = scanParameters;
       const timestamps = (timestampEntry?.scanValues ?? []) as string[];
-      const series = [];
 
       const xCategories = xScan.realtime
         ? undefined
@@ -216,28 +215,22 @@ const ResultChannelPlot = ({
         ? undefined
         : [...new Set(yScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
 
-      // Category of each sweep along the realtime axis (timestamp of its first point)
-      let sweepLabels: string[] = [];
-      for (const resultChannel of resultChannels) {
-        const heatmap = build2DHeatmapData(
-          { realtime: xScan.realtime, scanValues: xScan.scan_values },
-          { realtime: yScan.realtime, scanValues: yScan.scan_values },
-          resultChannel.data,
-          timestamps,
-        );
-        const data = heatmap.data;
-        if (heatmap.sweepLabels.length > sweepLabels.length)
-          sweepLabels = heatmap.sweepLabels;
-
-        series.push({
-          name: resultChannel.name,
-          type: "heatmap",
-          data,
-          emphasis: { itemStyle: { borderColor: "#333", borderWidth: 1 } },
-          animation: false,
-          progressive: 0,
-        });
-      }
+      // The result channels are stored together, so they have the same data points
+      // and one set of positions serves all of them.
+      const { points, sweepLabels } = build2DHeatmapData(
+        { realtime: xScan.realtime, scanValues: xScan.scan_values },
+        { realtime: yScan.realtime, scanValues: yScan.scan_values },
+        resultChannels[0]?.data.length ?? 0,
+        timestamps,
+      );
+      const series = resultChannels.map(({ name, data }) => ({
+        name,
+        type: "heatmap",
+        data: points.map((point) => [point.x, point.y, data[point.index]]),
+        emphasis: { itemStyle: { borderColor: "#333", borderWidth: 1 } },
+        animation: false,
+        progressive: 0,
+      }));
 
       // Determine which channel is currently displayed and compute its data range so
       // the color bar always reflects the actual values without a post-render fixup.
@@ -277,9 +270,13 @@ const ResultChannelPlot = ({
         grid: { ...CHART_GRID, right: 88 },
         tooltip: {
           trigger: "item",
-          formatter: (params: { seriesName?: string; data: HeatmapPoint }) => {
-            const [x, y, value] = params.data.value;
-            const timestamp = params.data.timestamp;
+          formatter: (params: {
+            seriesName?: string;
+            dataIndex: number;
+            value: [string, string, number];
+          }) => {
+            const [x, y, value] = params.value;
+            const timestamp = points[params.dataIndex]?.timestamp;
             return [
               (xScan.realtime || yScan.realtime) && timestamp
                 ? formatDateTime(timestamp)
