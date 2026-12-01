@@ -70,7 +70,9 @@ def _run_worker(
     worker = PostProcessingWorker.__new__(PostProcessingWorker)
     worker._post_processing_queue = _SingleTaskQueue(task)  # type: ignore[assignment]
     worker._icon_config = mock_config()  # type: ignore[assignment]
-    worker._engine_cache = engine_cache
+    engine = engine_cache.get_cached(engine_cache.path)
+    worker._engine = engine  # type: ignore[assignment]
+    worker._job_run_repo = JobRunRepository(engine)
     worker._emit_queue = MagicMock()  # type: ignore[assignment]
     worker.run()
 

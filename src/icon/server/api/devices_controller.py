@@ -8,7 +8,6 @@ import pytz
 import socketio.exceptions
 from pydase.task.decorator import task
 from socketio.exceptions import BadNamespaceError  # type: ignore
-from sqlalchemy.engine import Engine
 
 from icon.config.config import Config
 from icon.serialization.serializer import dump
@@ -54,9 +53,8 @@ class DevicesController(pydase.DataService):
         self._devices: dict[str, pydase.Client] = {}
         self.device_proxies: dict[str, ProxyClass] = {}
         """Live pydase proxies keyed by device name."""
-
-    def _engine(self) -> Engine:
-        return self._engine_cache.get_cached(self._config.get().databases.sqlite.file)
+        engine = self._engine_cache.get_cached(self._config.get().databases.sqlite.file)
+        self._device_repo = DeviceRepository(engine)
 
     def add_device(
         self,
@@ -84,7 +82,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The `Device` SQLAlchemy model.
         """
-        device = DeviceRepository(self._engine()).add_device(
+        device = self._device_repo.add_device(
             emit_queue=self._emit_queue,
             device=Device(
                 name=name,
@@ -132,7 +130,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The updated `Device` model.
         """
-        device = DeviceRepository(self._engine()).update_device(
+        device = self._device_repo.update_device(
             emit_queue=self._emit_queue,
             name=name,
             url=url,
@@ -277,9 +275,7 @@ class DevicesController(pydase.DataService):
             device.name: SQLAlchemyDictEncoder(
                 pytz.timezone(self._config.get().date.timezone)
             ).encode(device)
-            for device in DeviceRepository(self._engine()).get_devices_by_status(
-                status=status
-            )
+            for device in self._device_repo.get_devices_by_status(status=status)
         }
 
         for name, value in device_dict.items():
@@ -303,9 +299,7 @@ class DevicesController(pydase.DataService):
         Fetches ENABLED devices from SQLite and creates non-blocking pydase clients and
         proxies for each of them.
         """
-        devices = DeviceRepository(self._engine()).get_devices_by_status(
-            status=DeviceStatus.ENABLED
-        )
+        devices = self._device_repo.get_devices_by_status(status=DeviceStatus.ENABLED)
 
         for device in devices:
             client = pydase.Client(

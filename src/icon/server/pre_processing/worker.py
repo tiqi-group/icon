@@ -33,7 +33,6 @@ from icon.server.data_access.repositories.job_run_repository import (
     JobRunRepository,
     job_run_cancelled_or_failed,
     run_cancelled_or_failed,
-    try_update_run_by_id,
 )
 from icon.server.fitting.auto_fit import try_auto_fit
 from icon.server.hardware_processing.task import HardwareProcessingTask
@@ -41,8 +40,6 @@ from icon.server.utils.handle_keyboard_interrupt import handle_keyboard_interrup
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
-
-    from sqlalchemy.engine import Engine
 
     from icon.config.config import Config
     from icon.server.data_access.db_context.sqlite.engine import CachedEngine
@@ -226,15 +223,14 @@ class PreProcessingWorker(multiprocessing.Process):
         self._experiment_library_client = experiment_library_client
         self._icon_config = config
         self._emit_queue = emit_queue
-
-    def _engine(self) -> Engine:
-        return self._engine_cache.get_cached(
+        self._engine = self._engine_cache.get_cached(
             self._icon_config.get().databases.sqlite.file
         )
+        self._job_run_repository = JobRunRepository(self._engine)
 
     def experiment_data_repo(self) -> ExperimentDataRepository:
         return ExperimentDataRepository.from_config(
-            self._icon_config, engine=self._engine(), emit_queue=self._emit_queue
+            self._icon_config, engine=self._engine, emit_queue=self._emit_queue
         )
 
     @handle_keyboard_interrupt(logger)
@@ -260,7 +256,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         "JobRun with id '%s' finished", pre_processing_task.job_run.id
                     )
 
-                    JobRunRepository(self._engine()).update_run_by_id(
+                    self._job_run_repository.update_run_by_id(
                         emit_queue=self._emit_queue,
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.DONE,
@@ -270,7 +266,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         ),
                     )
                     try_auto_fit(
-                        engine=self._engine(),
+                        engine=self._engine,
                         h5_dir=Path(self._icon_config.get().data.results_dir),
                         job_id=pre_processing_task.job.id,
                         experiment_source_id=pre_processing_task.job.experiment_source_id,
@@ -282,8 +278,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         "JobRun with id '%s' failed", pre_processing_task.job_run.id
                     )
 
-                    try_update_run_by_id(
-                        engine=self._engine(),
+                    self._job_run_repository.try_update_run_by_id(
                         emit_queue=self._emit_queue,
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
@@ -295,7 +290,7 @@ class PreProcessingWorker(multiprocessing.Process):
                     )
                 finally:
                     JobRepository.update_job_status(
-                        engine=self._engine(),
+                        engine=self._engine,
                         emit_queue=self._emit_queue,
                         job_id=pre_processing_task.job.id,
                         status=JobStatus.PROCESSED,
@@ -308,7 +303,7 @@ class PreProcessingWorker(multiprocessing.Process):
     ) -> None:
         job = pre_processing_task.job
 
-        claimed = JobRunRepository(self._engine()).update_run_by_id(
+        claimed = self._job_run_repository.update_run_by_id(
             emit_queue=self._emit_queue,
             run_id=pre_processing_task.job_run.id,
             status=JobRunStatus.PROCESSING,
@@ -409,7 +404,7 @@ class PreProcessingWorker(multiprocessing.Process):
 
         self._global_parameter_timestamp = datetime.now(timezone)
 
-        JobRunRepository(self._engine()).set_parameter_update_timestamp(
+        self._job_run_repository.set_parameter_update_timestamp(
             run_id=pre_processing_task.job_run.id,
             timestamp=self._global_parameter_timestamp,
         )
@@ -497,13 +492,13 @@ class PreProcessingWorker(multiprocessing.Process):
         Returns:
             The run as it was last read, so callers can reuse its status.
         """
-        job_run = JobRunRepository(self._engine()).get_run_by_job_id(
+        job_run = self._job_run_repository.get_run_by_job_id(
             job_id=pre_processing_task.job.id
         )
         while job_run.status == JobRunStatus.PAUSED:
             self._handle_parameter_updates(pre_processing_task, namespace=namespace)
             time.sleep(0.2)
-            job_run = JobRunRepository(self._engine()).get_run_by_job_id(
+            job_run = self._job_run_repository.get_run_by_job_id(
                 job_id=pre_processing_task.job.id
             )
         self._regenerate_outdated_jobs(client, namespace)
@@ -612,7 +607,7 @@ class PreProcessingWorker(multiprocessing.Process):
             )
             # A single fetch covers every check below: the run carries both the
             # current status (pause/cancel) and the parameter-update timestamp.
-            job_run = JobRunRepository(self._engine()).get_run_by_job_id(job_id=job.id)
+            job_run = self._job_run_repository.get_run_by_job_id(job_id=job.id)
             # Don't resubmit into a paused hardware worker: it would only divert the
             # task straight back, so we would regenerate it on every lap. Leave the
             # remaining tasks queued until the job resumes.
@@ -671,7 +666,7 @@ class PreProcessingWorker(multiprocessing.Process):
                 self._data_points_to_process.put((next(realtime_scan_counter), {}))
             for index, data_point in consume_queue(self._data_points_to_process):
                 if job_run_cancelled_or_failed(
-                    engine=self._engine(),
+                    engine=self._engine,
                     job_id=pre_processing_task.job.id,
                 ):
                     return

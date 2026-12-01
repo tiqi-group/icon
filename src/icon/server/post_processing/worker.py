@@ -9,13 +9,11 @@ from icon.server.data_access.repositories.experiment_data_repository import (
     ExperimentDataRepository,
 )
 from icon.server.data_access.repositories.job_run_repository import (
-    try_update_run_by_id,
+    JobRunRepository,
 )
 from icon.server.utils.handle_keyboard_interrupt import handle_keyboard_interrupt
 
 if TYPE_CHECKING:
-    from sqlalchemy.engine import Engine
-
     from icon.config.config import Config
     from icon.server.data_access.db_context.sqlite.engine import CachedEngine
     from icon.server.post_processing.task import PostProcessingTask
@@ -37,11 +35,10 @@ class PostProcessingWorker(multiprocessing.Process):
         self._post_processing_queue = post_processing_queue
         self._engine_cache = engine_cache
         self._emit_queue = emit_queue
-
-    def _engine(self) -> Engine:
-        return self._engine_cache.get_cached(
+        self._engine = self._engine_cache.get_cached(
             self._icon_config.get().databases.sqlite.file
         )
+        self._job_run_repo = JobRunRepository(self._engine)
 
     @handle_keyboard_interrupt(logger)
     def run(self) -> None:
@@ -56,7 +53,7 @@ class PostProcessingWorker(multiprocessing.Process):
             try:
                 ExperimentDataRepository.from_config(
                     self._icon_config,
-                    engine=self._engine(),
+                    engine=self._engine,
                     emit_queue=self._emit_queue,
                 ).write_experiment_data_by_job_id(
                     job_id=task.pre_processing_task.job.id,
@@ -69,8 +66,7 @@ class PostProcessingWorker(multiprocessing.Process):
                 )
                 # Keep the status and log of runs that already failed or were
                 # cancelled, e.g. the hardware error message.
-                try_update_run_by_id(
-                    engine=self._engine(),
+                self._job_run_repo.try_update_run_by_id(
                     emit_queue=self._emit_queue,
                     run_id=task.pre_processing_task.job_run.id,
                     status=JobRunStatus.FAILED,

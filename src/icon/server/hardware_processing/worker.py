@@ -26,7 +26,6 @@ from icon.server.data_access.models.sqlite.scan_parameter import (
 from icon.server.data_access.repositories.device_repository import DeviceRepository
 from icon.server.data_access.repositories.job_run_repository import (
     JobRunRepository,
-    try_update_run_by_id,
 )
 from icon.server.hardware_processing.hardware_controller import HardwareController
 from icon.server.hardware_processing.utils import extract_hardware_error_message
@@ -36,8 +35,6 @@ from icon.server.utils.pydase_client import client_call_with_timeout
 
 if TYPE_CHECKING:
     import queue
-
-    from sqlalchemy.engine import Engine
 
     from icon.config.config import Config
     from icon.server.data_access.db_context.sqlite.engine import CachedEngine
@@ -167,15 +164,12 @@ class HardwareProcessingWorker(multiprocessing.Process):
         self._executor_size = 0
         self._main_device_start_delay = config.get().hardware.main_device_start_delay
         self._icon_config = config
-        self._engine_cache = engine_cache
         self._emit_queue = emit_queue
 
         self._devices = devices
-
-    def _engine(self) -> Engine:
-        return self._engine_cache.get_cached(
-            self._icon_config.get().databases.sqlite.file
-        )
+        engine = engine_cache.get_cached(self._icon_config.get().databases.sqlite.file)
+        self._device_repo = DeviceRepository(engine)
+        self._job_run_repo = JobRunRepository(engine)
 
     def _start_delay(self, device_index: int, num_devices: int) -> float:
         """Returns the delay to apply before starting a device.
@@ -270,9 +264,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
             if device_name is None:
                 continue
 
-            device = DeviceRepository(self._engine()).get_device_by_name(
-                name=device_name
-            )
+            device = self._device_repo.get_device_by_name(name=device_name)
 
             if not device.status == DeviceStatus.ENABLED:
                 raise RuntimeError(
@@ -362,7 +354,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
             device.name: pydase.Client(
                 url=device.url, block_until_connected=False, auto_update_proxy=False
             )
-            for device in DeviceRepository(self._engine()).get_devices_by_status(
+            for device in self._device_repo.get_devices_by_status(
                 status=DeviceStatus.ENABLED
             )
         }
@@ -372,7 +364,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
 
             # One fetch covers both checks: the run carries the current status
             # (cancel/pause) and the parameter-update timestamp.
-            job_run = JobRunRepository(self._engine()).get_run_by_job_id(
+            job_run = self._job_run_repo.get_run_by_job_id(
                 job_id=task.pre_processing_task.job.id,
             )
             if job_run.status in (JobRunStatus.CANCELLED, JobRunStatus.FAILED):
@@ -429,8 +421,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
                     )
 
                     # Keep the status of runs cancelled in the meantime.
-                    try_update_run_by_id(
-                        engine=self._engine(),
+                    self._job_run_repo.try_update_run_by_id(
                         emit_queue=self._emit_queue,
                         run_id=task.pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
@@ -442,8 +433,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
                     "Terminating job run %s due to error in hardware worker",
                     task.pre_processing_task.job_run.id,
                 )
-                try_update_run_by_id(
-                    engine=self._engine(),
+                self._job_run_repo.try_update_run_by_id(
                     emit_queue=self._emit_queue,
                     run_id=task.pre_processing_task.job_run.id,
                     status=JobRunStatus.FAILED,

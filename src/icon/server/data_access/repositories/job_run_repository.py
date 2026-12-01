@@ -253,40 +253,38 @@ class JobRunRepository:
             return None
         return timestamp.replace(tzinfo=UTC)
 
+    def try_update_run_by_id(
+        self,
+        *,
+        emit_queue: EmitQueue,
+        run_id: int,
+        status: JobRunStatus,
+        log: str | None = None,
+        only_if_status: Sequence[JobRunStatus] | None = None,
+    ) -> JobRun | None:
+        """Update a job run, logging any failure instead of raising.
 
-def try_update_run_by_id(
-    *,
-    engine: Engine,
-    emit_queue: EmitQueue,
-    run_id: int,
-    status: JobRunStatus,
-    log: str | None = None,
-    only_if_status: Sequence[JobRunStatus] | None = None,
-) -> JobRun | None:
-    """Update a job run, logging any failure instead of raising.
+        Args:
+            emit_queue: Queue for socket.io events.
+            run_id: The ID of the job run to update.
+            status: New status of the run.
+            log: Optional log message (e.g. failure reason).
+            only_if_status: Apply the update only while the stored status is one of
+                these; see `JobRunRepository.update_run_by_id`.
 
-    Args:
-        engine: SQLAlchemy engine to query the database with.
-        emit_queue: Queue for socket.io events.
-        run_id: The ID of the job run to update.
-        status: New status of the run.
-        log: Optional log message (e.g. failure reason).
-        only_if_status: Apply the update only while the stored status is one of
-            these; see `JobRunRepository.update_run_by_id`.
-
-    Returns:
-        The updated job run, or None when the update failed or did not apply.
-    """
-    try:
-        return JobRunRepository(engine).update_run_by_id(
-            emit_queue=emit_queue,
-            run_id=run_id,
-            status=status,
-            log=log,
-            only_if_status=only_if_status,
-        )
-    except Exception:
-        logger.exception(
-            "Failed to update run '%s' to status '%s'", run_id, status.value
-        )
-        return None
+        Returns:
+            The updated job run, or None when the update failed or did not apply.
+        """
+        try:
+            return self.update_run_by_id(
+                emit_queue=emit_queue,
+                run_id=run_id,
+                status=status,
+                log=log,
+                only_if_status=only_if_status,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to update run '%s' to status '%s'", run_id, status.value
+            )
+            return None
