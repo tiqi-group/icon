@@ -1,9 +1,10 @@
 # Saved scan settings
 
-The Data page shows a **Scan Parameters** frame for the selected job's saved,
-non-realtime scan axes. Each axis is identified by namespace, display group (or
-device name), and parameter name. Its number matches the **Scan 1**, **Scan 2**,
-etc. markers in Parameter Values.
+The Data page lists the selected job's saved, non-realtime scan axes under
+**Scan Parameters**. Each row shows the parameter name, namespace, display
+group (or device name), and point count. Expand a row for its saved values, or
+select **Scan Parameters** to collapse the whole section. The row numbers match
+the **Scan 1**, **Scan 2**, etc. markers in Parameter Values.
 
 The frame summarizes the submitted points, rather than the points acquired before
 a job finished or was cancelled. Numeric scans show Min, Max, Points, Span,

@@ -47,8 +47,16 @@ describe("saved scan parameter frame", () => {
       />,
     );
     expect(html).toContain('aria-label="Scan Parameters"');
-    expect(html).toContain('aria-label="Scan 1"');
-    expect(html).toContain('aria-label="Scan 2"');
+    expect(html).toMatch(/<details[^>]*\bopen=""[^>]*>/);
+    const axes = Array.from(
+      html.matchAll(/<details aria-label="Scan [12]"[^>]*>/g),
+      ([tag]) => tag,
+    );
+    expect(axes).toHaveLength(2);
+    for (const axis of axes) expect(axis).not.toContain('open=""');
+    expect(html).toContain("2 scans");
+    expect(html).toContain("Group / device");
+    expect(html).toContain(">Points</span>");
     expect(html).toContain("Parameter 1");
     expect(html).toContain("Parameter 2");
     for (const value of [1, 3, 5, 7]) expect(html).toContain(`>${value}</dd>`);
@@ -104,10 +112,10 @@ describe("saved scan parameter frame", () => {
         scanParameters={[a, b]}
       />,
     );
-    expect(html).toContain(">Laser A</dd>");
-    expect(html).toContain(">Laser B</dd>");
+    expect(html).toContain(">Laser A</span>");
+    expect(html).toContain(">Laser B</span>");
     expect(html).toContain("Device Name");
-    expect(html).toContain(">Devices</dd>");
+    expect(html).toContain(">Devices</span>");
     expect(html).not.toContain("Experiment frequency");
     expect(html).not.toContain("Hz");
   });
