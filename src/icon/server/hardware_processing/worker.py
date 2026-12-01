@@ -270,8 +270,8 @@ class HardwareProcessingWorker(multiprocessing.Process):
             if device_name is None:
                 continue
 
-            device = DeviceRepository.get_device_by_name(
-                engine=self._engine(), name=device_name
+            device = DeviceRepository(self._engine()).get_device_by_name(
+                name=device_name
             )
 
             if not device.status == DeviceStatus.ENABLED:
@@ -362,8 +362,8 @@ class HardwareProcessingWorker(multiprocessing.Process):
             device.name: pydase.Client(
                 url=device.url, block_until_connected=False, auto_update_proxy=False
             )
-            for device in DeviceRepository.get_devices_by_status(
-                engine=self._engine(), status=DeviceStatus.ENABLED
+            for device in DeviceRepository(self._engine()).get_devices_by_status(
+                status=DeviceStatus.ENABLED
             )
         }
 
@@ -372,8 +372,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
 
             # One fetch covers both checks: the run carries the current status
             # (cancel/pause) and the parameter-update timestamp.
-            job_run = JobRunRepository.get_run_by_job_id(
-                engine=self._engine(),
+            job_run = JobRunRepository(self._engine()).get_run_by_job_id(
                 job_id=task.pre_processing_task.job.id,
             )
             if job_run.status in (JobRunStatus.CANCELLED, JobRunStatus.FAILED):

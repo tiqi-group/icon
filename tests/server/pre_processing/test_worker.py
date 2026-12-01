@@ -126,7 +126,7 @@ def _run_regenerate(worker: PreProcessingWorker, status: JobRunStatus) -> MagicM
         ) as generate,
         patch("icon.server.pre_processing.worker.JobRunRepository") as repo,
     ):
-        repo.get_run_by_job_id.return_value = _run_mock(status)
+        repo.return_value.get_run_by_job_id.return_value = _run_mock(status)
         worker._regenerate_outdated_jobs(
             client=cast("Any", object()),
             namespace=cast("Any", object()),

@@ -25,8 +25,7 @@ logger = logging.getLogger(__name__)
 
 def initialise_job_tables(engine: Engine, emit_queue: EmitQueue) -> None:
     # update job_runs table
-    job_runs = JobRunRepository.get_runs_by_status(
-        engine=engine,
+    job_runs = JobRunRepository(engine).get_runs_by_status(
         status=[
             JobRunStatus.PENDING,
             JobRunStatus.PROCESSING,
@@ -34,8 +33,7 @@ def initialise_job_tables(engine: Engine, emit_queue: EmitQueue) -> None:
         ],
     )
     for job_run in job_runs:
-        JobRunRepository.update_run_by_id(
-            engine=engine,
+        JobRunRepository(engine).update_run_by_id(
             emit_queue=emit_queue,
             run_id=job_run.id,
             status=JobRunStatus.CANCELLED,

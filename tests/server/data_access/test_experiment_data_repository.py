@@ -459,7 +459,7 @@ def _fake_recent_runs(
     monkeypatch.setattr(
         experiment_data_repository.JobRunRepository,
         "get_recent_scheduled_times",
-        lambda *, engine, limit: scheduled_times[:limit],  # noqa: ARG005
+        lambda self, *, limit: scheduled_times[:limit],  # noqa: ARG005
     )
 
 

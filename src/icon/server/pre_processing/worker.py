@@ -260,8 +260,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         "JobRun with id '%s' finished", pre_processing_task.job_run.id
                     )
 
-                    JobRunRepository.update_run_by_id(
-                        engine=self._engine(),
+                    JobRunRepository(self._engine()).update_run_by_id(
                         emit_queue=self._emit_queue,
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.DONE,
@@ -309,8 +308,7 @@ class PreProcessingWorker(multiprocessing.Process):
     ) -> None:
         job = pre_processing_task.job
 
-        claimed = JobRunRepository.update_run_by_id(
-            engine=self._engine(),
+        claimed = JobRunRepository(self._engine()).update_run_by_id(
             emit_queue=self._emit_queue,
             run_id=pre_processing_task.job_run.id,
             status=JobRunStatus.PROCESSING,
@@ -411,8 +409,7 @@ class PreProcessingWorker(multiprocessing.Process):
 
         self._global_parameter_timestamp = datetime.now(timezone)
 
-        JobRunRepository.set_parameter_update_timestamp(
-            engine=self._engine(),
+        JobRunRepository(self._engine()).set_parameter_update_timestamp(
             run_id=pre_processing_task.job_run.id,
             timestamp=self._global_parameter_timestamp,
         )
@@ -500,14 +497,14 @@ class PreProcessingWorker(multiprocessing.Process):
         Returns:
             The run as it was last read, so callers can reuse its status.
         """
-        job_run = JobRunRepository.get_run_by_job_id(
-            engine=self._engine(), job_id=pre_processing_task.job.id
+        job_run = JobRunRepository(self._engine()).get_run_by_job_id(
+            job_id=pre_processing_task.job.id
         )
         while job_run.status == JobRunStatus.PAUSED:
             self._handle_parameter_updates(pre_processing_task, namespace=namespace)
             time.sleep(0.2)
-            job_run = JobRunRepository.get_run_by_job_id(
-                engine=self._engine(), job_id=pre_processing_task.job.id
+            job_run = JobRunRepository(self._engine()).get_run_by_job_id(
+                job_id=pre_processing_task.job.id
             )
         self._regenerate_outdated_jobs(client, namespace)
         return job_run
@@ -615,9 +612,7 @@ class PreProcessingWorker(multiprocessing.Process):
             )
             # A single fetch covers every check below: the run carries both the
             # current status (pause/cancel) and the parameter-update timestamp.
-            job_run = JobRunRepository.get_run_by_job_id(
-                engine=self._engine(), job_id=job.id
-            )
+            job_run = JobRunRepository(self._engine()).get_run_by_job_id(job_id=job.id)
             # Don't resubmit into a paused hardware worker: it would only divert the
             # task straight back, so we would regenerate it on every lap. Leave the
             # remaining tasks queued until the job resumes.

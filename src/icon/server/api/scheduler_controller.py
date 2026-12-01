@@ -186,8 +186,8 @@ class SchedulerController(pydase.DataService):
                 name=self._resolve_display_name(param.id),
                 variable_id=param.id,
                 scan_values=param.values,
-                device_id=DeviceRepository.get_device_by_name(
-                    engine=self._engine(), name=param.device_name
+                device_id=DeviceRepository(self._engine()).get_device_by_name(
+                    name=param.device_name
                 ).id
                 if not isinstance(param, DatabaseParameter)
                 else None,
@@ -269,11 +269,8 @@ class SchedulerController(pydase.DataService):
         Args:
             job_id: ID of the job to pause.
         """
-        job_run = JobRunRepository.get_run_by_job_id(
-            engine=self._engine(), job_id=job_id
-        )
-        JobRunRepository.update_run_by_id(
-            engine=self._engine(),
+        job_run = JobRunRepository(self._engine()).get_run_by_job_id(job_id=job_id)
+        JobRunRepository(self._engine()).update_run_by_id(
             emit_queue=self._emit_queue,
             run_id=job_run.id,
             status=JobRunStatus.PAUSED,
@@ -293,11 +290,8 @@ class SchedulerController(pydase.DataService):
         Args:
             job_id: ID of the job to resume.
         """
-        job_run = JobRunRepository.get_run_by_job_id(
-            engine=self._engine(), job_id=job_id
-        )
-        JobRunRepository.update_run_by_id(
-            engine=self._engine(),
+        job_run = JobRunRepository(self._engine()).get_run_by_job_id(job_id=job_id)
+        JobRunRepository(self._engine()).update_run_by_id(
             emit_queue=self._emit_queue,
             run_id=job_run.id,
             status=JobRunStatus.PROCESSING,
@@ -402,7 +396,7 @@ class SchedulerController(pydase.DataService):
         Returns:
             The associated run record.
         """
-        return JobRunRepository.get_run_by_job_id(engine=self._engine(), job_id=job_id)
+        return JobRunRepository(self._engine()).get_run_by_job_id(job_id=job_id)
 
     async def _cast_scan_values_to_param_type(
         self,

@@ -214,7 +214,7 @@ def test_job_runs_through_the_whole_pipeline(pipeline: Pipeline) -> None:
 
     _wait_for_processed(engine, job.id)
 
-    run = JobRunRepository.get_run_by_job_id(engine=engine, job_id=job.id)
+    run = JobRunRepository(engine).get_run_by_job_id(job_id=job.id)
     assert run.status is JobRunStatus.DONE
 
     result_files = list(Path(config.get().data.results_dir).glob("*.h5"))

@@ -111,7 +111,7 @@ def get_filename_by_job_id(*, engine: Engine, job_id: int) -> str:
         Filename derived from the job's scheduled time (e.g. "<iso>.h5").
     """
     return _result_filename(
-        JobRunRepository.get_scheduled_time_by_job_id(engine=engine, job_id=job_id)
+        JobRunRepository(engine).get_scheduled_time_by_job_id(job_id=job_id)
     )
 
 
@@ -119,8 +119,8 @@ def _recent_result_paths(*, engine: Engine, results_dir: Path) -> list[Path]:
     """Return the newest result files, newest first."""
     return [
         results_dir / _result_filename(scheduled_time)
-        for scheduled_time in JobRunRepository.get_recent_scheduled_times(
-            engine=engine, limit=MOST_RECENT_JOB_RUNS
+        for scheduled_time in JobRunRepository(engine).get_recent_scheduled_times(
+            limit=MOST_RECENT_JOB_RUNS
         )
     ]
 

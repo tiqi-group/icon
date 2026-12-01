@@ -84,8 +84,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The `Device` SQLAlchemy model.
         """
-        device = DeviceRepository.add_device(
-            engine=self._engine(),
+        device = DeviceRepository(self._engine()).add_device(
             emit_queue=self._emit_queue,
             device=Device(
                 name=name,
@@ -133,8 +132,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The updated `Device` model.
         """
-        device = DeviceRepository.update_device(
-            engine=self._engine(),
+        device = DeviceRepository(self._engine()).update_device(
             emit_queue=self._emit_queue,
             name=name,
             url=url,
@@ -279,8 +277,8 @@ class DevicesController(pydase.DataService):
             device.name: SQLAlchemyDictEncoder(
                 pytz.timezone(self._config.get().date.timezone)
             ).encode(device)
-            for device in DeviceRepository.get_devices_by_status(
-                engine=self._engine(), status=status
+            for device in DeviceRepository(self._engine()).get_devices_by_status(
+                status=status
             )
         }
 
@@ -305,8 +303,8 @@ class DevicesController(pydase.DataService):
         Fetches ENABLED devices from SQLite and creates non-blocking pydase clients and
         proxies for each of them.
         """
-        devices = DeviceRepository.get_devices_by_status(
-            engine=self._engine(), status=DeviceStatus.ENABLED
+        devices = DeviceRepository(self._engine()).get_devices_by_status(
+            status=DeviceStatus.ENABLED
         )
 
         for device in devices:

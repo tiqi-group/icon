@@ -106,8 +106,8 @@ def test_write_error_keeps_log_of_failed_job(
     job_id, run_id = seed_job(
         job_status=JobStatus.PROCESSED, run_status=JobRunStatus.PROCESSING
     )
-    JobRunRepository.update_run_by_id(
-        engine=database,
+    repo = JobRunRepository(database)
+    repo.update_run_by_id(
         emit_queue=MagicMock(),
         run_id=run_id,
         status=JobRunStatus.FAILED,
@@ -122,7 +122,7 @@ def test_write_error_keeps_log_of_failed_job(
         engine_cache=engine_cache,
     )
 
-    job_run = JobRunRepository.get_run_by_job_id(engine=database, job_id=job_id)
+    job_run = repo.get_run_by_job_id(job_id=job_id)
     assert job_run.status == JobRunStatus.FAILED
     assert job_run.log == HARDWARE_ERROR
 
@@ -145,6 +145,6 @@ def test_write_error_fails_active_or_done_job(
         engine_cache=engine_cache,
     )
 
-    job_run = JobRunRepository.get_run_by_job_id(engine=database, job_id=job_id)
+    job_run = JobRunRepository(database).get_run_by_job_id(job_id=job_id)
     assert job_run.status == JobRunStatus.FAILED
     assert job_run.log == "Post-processing error: disk full"

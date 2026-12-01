@@ -111,12 +111,12 @@ def _run_worker(
         side_effect=lambda **_: queued_at_update.append(post_processing_queue.qsize())
     )
     monkeypatch.setattr(
-        worker_module.DeviceRepository, "get_devices_by_status", lambda **_: []
+        worker_module.DeviceRepository, "get_devices_by_status", lambda self, **_: []  # noqa: ARG005
     )
     monkeypatch.setattr(
         worker_module.JobRunRepository,
         "get_run_by_job_id",
-        lambda **_: SimpleNamespace(
+        lambda self, **_: SimpleNamespace(  # noqa: ARG005
             status=JobRunStatus.PROCESSING, parameter_update_timestamp=None
         ),
     )

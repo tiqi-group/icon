@@ -44,7 +44,7 @@ def job_run_cancelled_or_failed(*, engine: Engine, job_id: int) -> bool:
         True if the run status is CANCELLED or FAILED, False otherwise.
     """
     return run_cancelled_or_failed(
-        JobRunRepository.get_run_by_job_id(engine=engine, job_id=job_id)
+        JobRunRepository(engine=engine).get_run_by_job_id(job_id=job_id)
     )
 
 
@@ -56,10 +56,12 @@ class JobRunRepository:
     Emits Socket.IO events when job runs are updated.
     """
 
-    @staticmethod
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
+
     def update_run_by_id(
+        self,
         *,
-        engine: Engine,
         emit_queue: EmitQueue,
         run_id: int,
         status: JobRunStatus,
@@ -69,7 +71,6 @@ class JobRunRepository:
         """Update a job run by ID and emit an update event.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             emit_queue: Queue for socket.io events.
             run_id: The ID of the job run to update.
             status: New status of the run.
@@ -80,7 +81,7 @@ class JobRunRepository:
             The updated job run, or None when the current status is non of the
             `only_if_status` statuses.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = update(JobRun).where(JobRun.id == run_id)
             if only_if_status is not None:
                 stmt = stmt.where(JobRun.status.in_(only_if_status))
@@ -113,17 +114,15 @@ class JobRunRepository:
 
         return run
 
-    @staticmethod
     def get_runs_by_status(
+        self,
         *,
-        engine: Engine,
         status: JobRunStatus | list[JobRunStatus],
         load_job: bool = False,
     ) -> Sequence[JobRun]:
         """Return job runs filtered by status.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             status: Single or list of run statuses to filter on.
             load_job: If True, eagerly load the related `Job`.
 
@@ -133,7 +132,7 @@ class JobRunRepository:
         if not isinstance(status, list):
             status = [status]
 
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 select(JobRun)
                 .where(JobRun.status.in_(status))
@@ -145,21 +144,17 @@ class JobRunRepository:
 
             return session.execute(stmt).scalars().all()
 
-    @staticmethod
-    def get_run_by_job_id(
-        *, engine: Engine, job_id: int, load_job: bool = False
-    ) -> JobRun:
+    def get_run_by_job_id(self, *, job_id: int, load_job: bool = False) -> JobRun:
         """Return the run associated with a given job ID.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             job_id: ID of the job.
             load_job: If True, eagerly load the related `Job`.
 
         Returns:
             The run linked to the given job.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 select(JobRun)
                 .where(JobRun.job_id == job_id)
@@ -174,18 +169,16 @@ class JobRunRepository:
             logger.debug("Got JobRun by job_id %s", job_id)
         return run
 
-    @staticmethod
-    def get_scheduled_time_by_job_id(*, engine: Engine, job_id: int) -> datetime:
+    def get_scheduled_time_by_job_id(self, *, job_id: int) -> datetime:
         """Return the scheduled time of a run by job ID.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             job_id: ID of the job.
 
         Returns:
             The scheduled start time of the run.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 select(JobRun.scheduled_time)
                 .where(JobRun.job_id == job_id)
@@ -197,18 +190,16 @@ class JobRunRepository:
             logger.debug("Got scheduled time for job_id %s", job_id)
         return scheduled_time
 
-    @staticmethod
-    def get_recent_scheduled_times(*, engine: Engine, limit: int) -> Sequence[datetime]:
+    def get_recent_scheduled_times(self, *, limit: int) -> Sequence[datetime]:
         """Return the scheduled times of the most recent runs, newest first.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             limit: Maximum number of scheduled times to return.
 
         Returns:
             Scheduled times ordered from newest to oldest.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 select(JobRun.scheduled_time)
                 .where(JobRun.status != JobRunStatus.PENDING)
@@ -220,18 +211,16 @@ class JobRunRepository:
             logger.debug("Got the %s most recent scheduled times", limit)
         return scheduled_times
 
-    @staticmethod
     def set_parameter_update_timestamp(
-        *, engine: Engine, run_id: int, timestamp: datetime
+        self, *, run_id: int, timestamp: datetime
     ) -> None:
         """Set the paramter update timestamp.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             run_id: ID of the job.
             timestamp: New parameter update timestamp.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 update(JobRun)
                 .where(JobRun.id == run_id)
@@ -244,21 +233,17 @@ class JobRunRepository:
 
             logger.debug("Updated parameter update timestam for run %s", run)
 
-    @staticmethod
-    def get_parameter_update_timestamp(
-        *, engine: Engine, run_id: int
-    ) -> datetime | None:
+    def get_parameter_update_timestamp(self, *, run_id: int) -> datetime | None:
         """Get the paramter update timestamp.
 
         Args:
-            engine: SQLAlchemy engine to query the database with.
             run_id: ID of the job.
 
         Returns:
             The parameter update timestamp, or None if no parameter update has
             been recorded for this run yet.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = select(JobRun.parameter_update_timestamp).where(JobRun.id == run_id)
 
             timestamp = session.execute(stmt).scalar_one()
@@ -293,8 +278,7 @@ def try_update_run_by_id(
         The updated job run, or None when the update failed or did not apply.
     """
     try:
-        return JobRunRepository.update_run_by_id(
-            engine=engine,
+        return JobRunRepository(engine).update_run_by_id(
             emit_queue=emit_queue,
             run_id=run_id,
             status=status,
