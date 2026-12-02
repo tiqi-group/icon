@@ -30,7 +30,7 @@ import sqlalchemy
 import sqlalchemy.orm
 
 from icon.config.config import Config
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
+from icon.server.data_access.db_context.sqlite.engine import create_engine
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
 from icon.server.data_access.models.sqlite.job import Job
@@ -40,8 +40,7 @@ from icon.server.data_access.models.sqlite.scan_parameter import ScanParameter
 logger = logging.getLogger(__name__)
 
 config = Config()
-engine_cache = CachedEngine(config.get().databases.sqlite.file)
-engine = engine_cache.get_cached(engine_cache.path)
+engine = create_engine(config.get().databases.sqlite.file)
 
 # ---------------------------------------------------------------------------
 # Shared experiment source — reused across all generated jobs

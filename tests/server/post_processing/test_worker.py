@@ -19,8 +19,8 @@ from tests.mock_config import mock_config
 
 if TYPE_CHECKING:
     import sqlalchemy
+    from sqlalchemy.engine import Engine
 
-    from icon.server.data_access.db_context.sqlite.engine import CachedEngine
     from tests.server.conftest import SeedJob
 
 HARDWARE_ERROR = "Sequence too long"
@@ -45,7 +45,7 @@ def _run_worker(
     job_id: int,
     run_id: int,
     write: MagicMock,
-    engine_cache: CachedEngine,
+    engine: Engine,
 ) -> None:
     monkeypatch.setattr(
         worker_module.ExperimentDataRepository, "write_experiment_data_by_job_id", write
@@ -70,7 +70,6 @@ def _run_worker(
     worker = PostProcessingWorker.__new__(PostProcessingWorker)
     worker._post_processing_queue = _SingleTaskQueue(task)  # type: ignore[assignment]
     worker._icon_config = mock_config()  # type: ignore[assignment]
-    engine = engine_cache.get_cached(engine_cache.path)
     worker._engine = engine  # type: ignore[assignment]
     worker._job_run_repo = JobRunRepository(engine)
     worker._emit_queue = MagicMock()  # type: ignore[assignment]
@@ -82,7 +81,7 @@ def test_tasks_of_stopped_jobs_are_written(
     monkeypatch: pytest.MonkeyPatch,
     seed_job: SeedJob,
     run_status: JobRunStatus,
-    engine_cache: CachedEngine,
+    database: Engine,
 ) -> None:
     job_id, run_id = seed_job(job_status=JobStatus.PROCESSED, run_status=run_status)
     write = MagicMock()
@@ -92,7 +91,7 @@ def test_tasks_of_stopped_jobs_are_written(
         job_id=job_id,
         run_id=run_id,
         write=write,
-        engine_cache=engine_cache,
+        engine=database,
     )
 
     write.assert_called_once()
@@ -103,7 +102,6 @@ def test_write_error_keeps_log_of_failed_job(
     monkeypatch: pytest.MonkeyPatch,
     seed_job: SeedJob,
     database: sqlalchemy.engine.Engine,
-    engine_cache: CachedEngine,
 ) -> None:
     job_id, run_id = seed_job(
         job_status=JobStatus.PROCESSED, run_status=JobRunStatus.PROCESSING
@@ -121,7 +119,7 @@ def test_write_error_keeps_log_of_failed_job(
         job_id=job_id,
         run_id=run_id,
         write=MagicMock(side_effect=RuntimeError("disk full")),
-        engine_cache=engine_cache,
+        engine=database,
     )
 
     job_run = repo.get_run_by_job_id(job_id=job_id)
@@ -135,7 +133,6 @@ def test_write_error_fails_active_or_done_job(
     seed_job: SeedJob,
     run_status: JobRunStatus,
     database: sqlalchemy.engine.Engine,
-    engine_cache: CachedEngine,
 ) -> None:
     job_id, run_id = seed_job(job_status=JobStatus.PROCESSED, run_status=run_status)
 
@@ -144,7 +141,7 @@ def test_write_error_fails_active_or_done_job(
         job_id=job_id,
         run_id=run_id,
         write=MagicMock(side_effect=RuntimeError("disk full")),
-        engine_cache=engine_cache,
+        engine=database,
     )
 
     job_run = JobRunRepository(database).get_run_by_job_id(job_id=job_id)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from unittest.mock import MagicMock
 
@@ -11,7 +10,6 @@ import pytest
 import sqlalchemy
 import sqlalchemy.orm
 
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
 from icon.server.data_access.models.sqlite import (
     Base,
     ExperimentSource,
@@ -29,41 +27,14 @@ def emit_queue() -> MagicMock:
     return MagicMock()
 
 
-class InMemoryCachedEngine(CachedEngine):
-    """A `CachedEngine` backed by a shared in-memory SQLite database.
-
-    The path is never read from or written to; `get_cached` returns the one
-    in-memory engine for any path.
-    """
-
-    def __init__(self) -> None:
-        # Only the identity the base class keeps; never read from or written to.
-        self.path = Path("icon.sqlite")
-        self._engine = sqlalchemy.create_engine(
-            "sqlite://",
-            connect_args={"check_same_thread": False},
-            poolclass=sqlalchemy.pool.StaticPool,
-        )
-
-    def get_cached(self, path: str | Path) -> sqlalchemy.engine.Engine:  # noqa: ARG002
-        # The path is ignored; every caller gets the one in-memory engine.
-        return self._engine
-
-
 @pytest.fixture
-def engine_cache() -> CachedEngine:
-    """A throwaway in-memory `CachedEngine`."""
-    return InMemoryCachedEngine()
-
-
-@pytest.fixture
-def database(engine_cache: CachedEngine) -> sqlalchemy.engine.Engine:
-    """A throwaway in-memory SQLite database.
-
-    Returns:
-        The engine, for seeding rows and asserting on stored state.
-    """
-    engine = engine_cache.get_cached(engine_cache.path)
+def database() -> sqlalchemy.engine.Engine:
+    """A throwaway in-memory SQLite database."""
+    engine = sqlalchemy.create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=sqlalchemy.pool.StaticPool,
+    )
     Base.metadata.create_all(engine)
     return engine
 

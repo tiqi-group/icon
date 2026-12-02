@@ -8,11 +8,11 @@ import pytz
 import socketio.exceptions
 from pydase.task.decorator import task
 from socketio.exceptions import BadNamespaceError  # type: ignore
+from sqlalchemy.engine import Engine
 
 from icon.config.config import Config
 from icon.serialization.serializer import dump
 from icon.server.api.models.device_dict import DeviceDict
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
 from icon.server.data_access.models.enums import DeviceStatus
 from icon.server.data_access.models.sqlite.device import Device
 from icon.server.data_access.repositories.device_repository import DeviceRepository
@@ -44,16 +44,14 @@ class DevicesController(pydase.DataService):
     """
 
     def __init__(
-        self, config: Config, engine_cache: CachedEngine, emit_queue: EmitQueue
+        self, config: Config, engine: Engine, emit_queue: EmitQueue
     ) -> None:
         super().__init__()
         self._config = config
-        self._engine_cache = engine_cache
         self._emit_queue = emit_queue
         self._devices: dict[str, pydase.Client] = {}
         self.device_proxies: dict[str, ProxyClass] = {}
         """Live pydase proxies keyed by device name."""
-        engine = self._engine_cache.get_cached(self._config.get().databases.sqlite.file)
         self._device_repo = DeviceRepository(engine)
 
     def add_device(

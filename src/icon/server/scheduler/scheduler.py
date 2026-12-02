@@ -8,7 +8,6 @@ import pytz
 from sqlalchemy.engine import Engine
 
 from icon.config.config import Config
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.repositories import job_transactions
@@ -67,7 +66,7 @@ class Scheduler(multiprocessing.Process):
         self,
         config: Config,
         pre_processing_queue: queue.PriorityQueue[PreProcessingTask],
-        engine_cache: CachedEngine,
+        engine: Engine,
         emit_queue: EmitQueue,
         **kwargs: Any,
     ) -> None:
@@ -75,17 +74,12 @@ class Scheduler(multiprocessing.Process):
         self.kwargs = kwargs
         self._icon_config = config
         self._pre_processing_queue = pre_processing_queue
-        self._engine_cache = engine_cache
+        self._engine = engine
         self._emit_queue = emit_queue
-
-    def _engine(self) -> Engine:
-        return self._engine_cache.get_cached(
-            self._icon_config.get().databases.sqlite.file
-        )
 
     def _dispatch(self, job_: Job) -> None:
         dispatched = job_transactions.dispatch_job(
-            engine=self._engine(),
+            engine=self._engine,
             emit_queue=self._emit_queue,
             job_id=job_.id,
             timezone=pytz.timezone(self._icon_config.get().date.timezone),
@@ -116,7 +110,7 @@ class Scheduler(multiprocessing.Process):
         except Exception:
             logger.exception("Failed to queue job %s, failing it", job_.id)
             job_transactions.fail_job(
-                engine=self._engine(),
+                engine=self._engine,
                 emit_queue=self._emit_queue,
                 job_id=job_.id,
                 log="Failed to queue the pre-processing task.",
@@ -124,11 +118,11 @@ class Scheduler(multiprocessing.Process):
 
     @handle_keyboard_interrupt(logger)
     def run(self) -> None:
-        initialise_job_tables(self._engine(), self._emit_queue)
+        initialise_job_tables(self._engine, self._emit_queue)
         while not should_exit():
             try:
                 jobs = JobRepository.get_jobs_by_status_and_timeframe(
-                    engine=self._engine(), status=JobStatus.SUBMITTED
+                    engine=self._engine, status=JobStatus.SUBMITTED
                 )
                 for job_ in jobs:
                     try:

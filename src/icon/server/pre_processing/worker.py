@@ -41,8 +41,9 @@ from icon.server.utils.handle_keyboard_interrupt import handle_keyboard_interrup
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
+    from sqlalchemy.engine import Engine
+
     from icon.config.config import Config
-    from icon.server.data_access.db_context.sqlite.engine import CachedEngine
     from icon.server.data_access.experiment_library_client import (
         ExperimentLibraryClient,
     )
@@ -199,12 +200,11 @@ class PreProcessingWorker(multiprocessing.Process):
         hardware_processing_queue: queue.PriorityQueue[HardwareProcessingTask],
         manager: SharedResourceManager,
         experiment_library_client: ExperimentLibraryClient,
-        engine_cache: CachedEngine,
+        engine: Engine,
         parameters_repository: ParametersRepository,
         emit_queue: EmitQueue,
     ) -> None:
         super().__init__()
-        self._engine_cache = engine_cache
         self._parameters_repository = parameters_repository
         self._queue = pre_processing_queue
         self._update_queue = update_queue
@@ -223,9 +223,7 @@ class PreProcessingWorker(multiprocessing.Process):
         self._experiment_library_client = experiment_library_client
         self._icon_config = config
         self._emit_queue = emit_queue
-        self._engine = self._engine_cache.get_cached(
-            self._icon_config.get().databases.sqlite.file
-        )
+        self._engine = engine
         self._job_run_repository = JobRunRepository(self._engine)
 
     def experiment_data_repo(self) -> ExperimentDataRepository:

@@ -36,8 +36,9 @@ from icon.server.utils.pydase_client import client_call_with_timeout
 if TYPE_CHECKING:
     import queue
 
+    from sqlalchemy.engine import Engine
+
     from icon.config.config import Config
-    from icon.server.data_access.db_context.sqlite.engine import CachedEngine
     from icon.server.data_access.experiment_data import DatabaseValueType
     from icon.server.data_access.models.sqlite.device import Device
     from icon.server.hardware_processing.devices import Devices, Hardware
@@ -152,7 +153,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
         manager: SharedResourceManager,
         devices: Devices,
         config: Config,
-        engine_cache: CachedEngine,
+        engine: Engine,
         emit_queue: EmitQueue,
     ) -> None:
         super().__init__()
@@ -167,7 +168,6 @@ class HardwareProcessingWorker(multiprocessing.Process):
         self._emit_queue = emit_queue
 
         self._devices = devices
-        engine = engine_cache.get_cached(self._icon_config.get().databases.sqlite.file)
         self._device_repo = DeviceRepository(engine)
         self._job_run_repo = JobRunRepository(engine)
 

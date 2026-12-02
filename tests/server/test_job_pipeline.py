@@ -20,7 +20,7 @@ import pytest
 import pytz
 import sqlalchemy.orm
 
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
+from icon.server.data_access.db_context.sqlite.engine import create_engine
 from icon.server.data_access.experiment_library_client import (
     ExperimentLibraryClient,
 )
@@ -114,8 +114,7 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
     config.get().experiment_library.module = __name__
     config.get().experiment_library.client_class = "SimpleExperimentLibraryClient"
 
-    engine_cache = CachedEngine(config.get().databases.sqlite.file)
-    engine = engine_cache.get_cached(config.get().databases.sqlite.file)
+    engine = create_engine(config.get().databases.sqlite.file)
     Base.metadata.create_all(engine)
 
     srm = SharedResourceManager()
@@ -131,7 +130,7 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
     scheduler = Scheduler(
         config,
         pre_processing_queue=srm.pre_processing_queue,
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
     pre_processing_worker = PreProcessingWorker(
@@ -142,7 +141,7 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         hardware_processing_queue=srm.hardware_processing_queue,
         manager=srm,
         experiment_library_client=ReconfigurableExperimentLibraryClient(config),
-        engine_cache=engine_cache,
+        engine=engine,
         parameters_repository=parameters_repository,
         emit_queue=emit_queue,
     )
@@ -155,13 +154,13 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         post_processing_queue=post_processing_queue,
         manager=srm,
         devices=Devices(config),
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
     post_processing_worker = PostProcessingWorker(
         config=config,
         post_processing_queue=post_processing_queue,
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
 

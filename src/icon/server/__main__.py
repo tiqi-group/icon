@@ -19,7 +19,7 @@ import icon.server.web_server.icon_server
 from icon.config.config import Config
 from icon.logging import setup_logging
 from icon.server.api.api_service import APIService
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
+from icon.server.data_access.db_context.sqlite.engine import create_engine
 from icon.server.data_access.db_context.sqlite.migrations import run_migrations
 from icon.server.data_access.reconfigurable_experiment_library_client import (
     ReconfigurableExperimentLibraryClient,
@@ -63,8 +63,8 @@ def start_server(config: Config) -> None:
     patch_sio_setup()
     patch_web_server()
     patch_serialization_methods(pytz.timezone(config.get().date.timezone))
-    engine_cache = CachedEngine(config.get().databases.sqlite.file)
-    run_migrations(engine=engine_cache.get_cached(config.get().databases.sqlite.file))
+    engine = create_engine(config.get().databases.sqlite.file)
+    run_migrations(engine=engine)
 
     SRM.start_srm()
 
@@ -83,7 +83,7 @@ def start_server(config: Config) -> None:
     scheduler = Scheduler(
         config,
         pre_processing_queue=SRM.pre_processing_queue,
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
     scheduler.start()
@@ -105,7 +105,7 @@ def start_server(config: Config) -> None:
             pre_processing_queue=SRM.pre_processing_queue,
             update_queue=queue,
             manager=SRM,
-            engine_cache=engine_cache,
+            engine=engine,
             parameters_repository=parameters_repository,
             emit_queue=emit_queue,
         )
@@ -122,7 +122,7 @@ def start_server(config: Config) -> None:
         post_processing_queue=post_processing_queue,
         manager=SRM,
         devices=devices,
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
     hardware_processing_worker.start()
@@ -131,7 +131,7 @@ def start_server(config: Config) -> None:
     post_processing_worker = PostProcessingWorker(
         config=config,
         post_processing_queue=post_processing_queue,
-        engine_cache=engine_cache,
+        engine=engine,
         emit_queue=emit_queue,
     )
     post_processing_worker.start()
@@ -145,7 +145,7 @@ def start_server(config: Config) -> None:
                 pre_processing_event_queues=pre_processing_update_queues,
                 devices=devices,
                 parameters_repository=parameters_repository,
-                engine_cache=engine_cache,
+                engine=engine,
                 emit_queue=emit_queue,
             ),
             emit_queue=emit_queue,

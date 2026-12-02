@@ -3,6 +3,7 @@ from typing import Any
 
 import pydase
 import pytz
+from sqlalchemy.engine import Engine
 
 import icon.server.data_access.models.sqlite.scan_parameter as sqlite_scan_parameter
 from icon.config.config import Config
@@ -14,7 +15,6 @@ from icon.server.api.models.scan_parameter import (
     scan_parameter_from_dict,
 )
 from icon.server.api.parameters_controller import ParametersController
-from icon.server.data_access.db_context.sqlite.engine import CachedEngine
 from icon.server.data_access.job_list_item import JobListItemDict
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
@@ -50,7 +50,7 @@ class SchedulerController(pydase.DataService):
         devices_controller: DevicesController,
         parameters_controller: ParametersController,
         parameters_repository: ParametersRepository,
-        engine_cache: CachedEngine,
+        engine: Engine,
         emit_queue: EmitQueue,
     ) -> None:
         """Create a new SchedulerController.
@@ -63,7 +63,7 @@ class SchedulerController(pydase.DataService):
                 resolve display names for scan parameters at submission time.
             parameters_repository: Repository for shared parameter values. Used to
                 read current values of shared parameters when casting scan values.
-            engine_cache: Cache of the SQLAlchemy engine for the SQLite database.
+            engine: SQLAlchemy engine for the SQLite database.
             emit_queue: Queue for socket.io events.
         """
         super().__init__()
@@ -71,11 +71,8 @@ class SchedulerController(pydase.DataService):
         self._devices_controller = devices_controller
         self._parameters_controller = parameters_controller
         self._parameters_repository = parameters_repository
-        self._engine_cache = engine_cache
         self._emit_queue = emit_queue
-        self._engine = self._engine_cache.get_cached(
-            self._config.get().databases.sqlite.file
-        )
+        self._engine = engine
         self._device_repo = DeviceRepository(self._engine)
         self._job_run_repo = JobRunRepository(self._engine)
 
