@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 from unittest.mock import MagicMock
 
@@ -15,43 +16,26 @@ from icon.server.data_access.models.sqlite import (
     Job,
     JobRun,
 )
-from icon.server.data_access.repositories import (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
 
 if TYPE_CHECKING:
     from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 
-_REPOSITORY_MODULES = (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
+
+@pytest.fixture
+def emit_queue() -> MagicMock:
+    """A stand-in for the socket.io emit queue the repositories write to."""
+    return MagicMock()
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> sqlalchemy.engine.Engine:
-    """A throwaway in-memory SQLite database wired into the repository modules.
-
-    Returns:
-        The engine, for seeding rows and asserting on stored state.
-    """
+def database() -> sqlalchemy.engine.Engine:
+    """A throwaway in-memory SQLite database."""
     engine = sqlalchemy.create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
         poolclass=sqlalchemy.pool.StaticPool,
     )
     Base.metadata.create_all(engine)
-    for module in _REPOSITORY_MODULES:
-        monkeypatch.setattr(module, "engine", engine)
-        # Not every repository emits events.
-        monkeypatch.setattr(module, "emit_queue", MagicMock(), raising=False)
     return engine
 
 
@@ -71,7 +55,11 @@ def seed_job(database: sqlalchemy.engine.Engine) -> SeedJob:
             session.add(source)
             session.flush()
 
-            job = Job(experiment_source_id=source.id, status=job_status)
+            job = Job(
+                experiment_source_id=source.id,
+                status=job_status,
+                created=datetime.now(UTC),
+            )
             session.add(job)
             session.flush()
 

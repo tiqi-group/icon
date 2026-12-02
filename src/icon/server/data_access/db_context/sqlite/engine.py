@@ -1,16 +1,11 @@
-import pathlib
+from pathlib import Path
 
 import sqlalchemy
-
-from icon.config.config import get_config
-
-sqlite_file = get_config().databases.sqlite.file
-
-sqlite_file_path = pathlib.Path(sqlite_file)
-if not sqlite_file_path.parent.exists():
-    sqlite_file_path.parent.mkdir()
+from sqlalchemy.engine import Engine
 
 
-SQLITE_URL = f"sqlite:///{sqlite_file}"
-
-engine = sqlalchemy.create_engine(SQLITE_URL, echo=False)
+def create_engine(path: str | Path) -> Engine:
+    path = Path(path)
+    if not path.parent.exists():
+        path.parent.mkdir()
+    return sqlalchemy.create_engine(f"sqlite:///{path}", echo=False)

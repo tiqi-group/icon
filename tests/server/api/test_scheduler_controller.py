@@ -2,6 +2,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import pytz
 import sqlalchemy
 import sqlalchemy.orm
 
@@ -16,14 +17,30 @@ from icon.server.data_access.models.sqlite import (
     Job,
     JobRun,
 )
+from icon.server.data_access.repositories.device_repository import DeviceRepository
+from icon.server.data_access.repositories.job_repository import JobRepository
+from icon.server.data_access.repositories.job_run_repository import JobRunRepository
+from tests.mock_config import mock_config
 from tests.server.conftest import SeedJob
 
 
 @pytest.fixture
-def controller() -> SchedulerController:
+def controller(
+    database: sqlalchemy.engine.Engine, emit_queue: MagicMock
+) -> SchedulerController:
+    config = mock_config()
     return SchedulerController(
+        config,
         devices_controller=MagicMock(),
         parameters_controller=MagicMock(),
+        parameters_repository=MagicMock(),
+        engine=database,
+        device_repo=DeviceRepository(database, emit_queue),
+        job_run_repo=JobRunRepository(database, emit_queue),
+        job_repo=JobRepository(
+            pytz.timezone(config.get().date.timezone), database, emit_queue
+        ),
+        emit_queue=emit_queue,
     )
 
 

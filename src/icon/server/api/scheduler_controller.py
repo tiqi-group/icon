@@ -2,8 +2,11 @@ from datetime import datetime
 from typing import Any
 
 import pydase
+import pytz
+from sqlalchemy.engine import Engine
 
 import icon.server.data_access.models.sqlite.scan_parameter as sqlite_scan_parameter
+from icon.config.config import Config
 from icon.server.api.devices_controller import DevicesController
 from icon.server.api.models.scan_parameter import (
     DatabaseParameter,
@@ -17,7 +20,6 @@ from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
 from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.models.sqlite.job_run import JobRun
-from icon.server.data_access.models.sqlite.now import now
 from icon.server.data_access.repositories import job_transactions
 from icon.server.data_access.repositories.device_repository import DeviceRepository
 from icon.server.data_access.repositories.experiment_source_repository import (
@@ -28,6 +30,7 @@ from icon.server.data_access.repositories.job_run_repository import JobRunReposi
 from icon.server.data_access.repositories.parameters_repository import (
     ParametersRepository,
 )
+from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 JOB_LIST_PAGE_SIZE = 100
 """Default number of jobs returned in a `get_job_list` page."""
@@ -43,20 +46,42 @@ class SchedulerController(pydase.DataService):
 
     def __init__(
         self,
+        config: Config,
         devices_controller: DevicesController,
         parameters_controller: ParametersController,
+        parameters_repository: ParametersRepository,
+        engine: Engine,
+        device_repo: DeviceRepository,
+        job_run_repo: JobRunRepository,
+        job_repo: JobRepository,
+        emit_queue: EmitQueue,
     ) -> None:
         """Create a new SchedulerController.
 
         Args:
+            config: Configuration.
             devices_controller: Reference to the devices controller. Used to read
                 current values of device parameters when casting scan values.
             parameters_controller: Reference to the parameters controller. Used to
                 resolve display names for scan parameters at submission time.
+            parameters_repository: Repository for shared parameter values. Used to
+                read current values of shared parameters when casting scan values.
+            engine: SQLAlchemy engine for the SQLite database.
+            device_repo: Repository for device records.
+            job_run_repo: Repository for job run records.
+            job_repo: Repository for job records.
+            emit_queue: Queue for socket.io events.
         """
         super().__init__()
+        self._config = config
         self._devices_controller = devices_controller
         self._parameters_controller = parameters_controller
+        self._parameters_repository = parameters_repository
+        self._emit_queue = emit_queue
+        self._engine = engine
+        self._device_repo = device_repo
+        self._job_run_repo = job_run_repo
+        self._job_repo = job_repo
 
     def _resolve_display_name(self, parameter_id: str) -> str:
         metadata = self._parameters_controller._all_parameter_metadata.get(parameter_id)
@@ -141,12 +166,15 @@ class SchedulerController(pydase.DataService):
             The persisted job ID.
         """
         if local_parameters_timestamp is None:
-            local_parameters_timestamp = now()
+            local_parameters_timestamp = datetime.now(
+                tz=pytz.timezone(self._config.get().date.timezone)
+            )
 
         experiment_source = ExperimentSource(experiment_id=experiment_id)
 
         experiment_source = ExperimentSourceRepository.get_or_create_experiment(
-            experiment_source=experiment_source
+            engine=self._engine,
+            experiment_source=experiment_source,
         )
 
         def to_sqlite_model(
@@ -159,19 +187,15 @@ class SchedulerController(pydase.DataService):
                     scan_values=[1] * param.n_scan_points,
                     realtime=True,
                 )
-            if isinstance(param, DatabaseParameter):
-                return sqlite_scan_parameter.ScanParameter(
-                    name=self._resolve_display_name(param.id),
-                    variable_id=param.id,
-                    scan_values=param.values,
-                )
             return sqlite_scan_parameter.ScanParameter(
                 name=self._resolve_display_name(param.id),
                 variable_id=param.id,
                 scan_values=param.values,
-                device_id=DeviceRepository.get_device_by_name(
+                device_id=self._device_repo.get_device_by_name(
                     name=param.device_name
-                ).id,
+                ).id
+                if not isinstance(param, DatabaseParameter)
+                else None,
             )
 
         concretized_params = [
@@ -211,7 +235,7 @@ class SchedulerController(pydase.DataService):
             auto_calibration=auto_calibration,
             debug_mode=git_commit_hash is None,
         )
-        job = JobRepository.submit_job(job=job)
+        job = self._job_repo.submit_job(job=job)
 
         return job.id
 
@@ -227,7 +251,10 @@ class SchedulerController(pydase.DataService):
             job_id: ID of the job to cancel.
         """
         job_transactions.cancel_job(
-            job_id=job_id, log="Cancelled through user interaction."
+            engine=self._engine,
+            emit_queue=self._emit_queue,
+            job_id=job_id,
+            log="Cancelled through user interaction.",
         )
 
     def pause_job(self, *, job_id: int) -> None:
@@ -243,8 +270,8 @@ class SchedulerController(pydase.DataService):
         Args:
             job_id: ID of the job to pause.
         """
-        job_run = JobRunRepository.get_run_by_job_id(job_id=job_id)
-        JobRunRepository.update_run_by_id(
+        job_run = self._job_run_repo.get_run_by_job_id(job_id=job_id)
+        self._job_run_repo.update_run_by_id(
             run_id=job_run.id,
             status=JobRunStatus.PAUSED,
             log="Paused through user interaction.",
@@ -263,8 +290,8 @@ class SchedulerController(pydase.DataService):
         Args:
             job_id: ID of the job to resume.
         """
-        job_run = JobRunRepository.get_run_by_job_id(job_id=job_id)
-        JobRunRepository.update_run_by_id(
+        job_run = self._job_run_repo.get_run_by_job_id(job_id=job_id)
+        self._job_run_repo.update_run_by_id(
             run_id=job_run.id,
             status=JobRunStatus.PROCESSING,
             only_if_status=(JobRunStatus.PAUSED,),
@@ -292,7 +319,7 @@ class SchedulerController(pydase.DataService):
 
         return {
             job.id: job
-            for job in JobRepository.get_jobs_by_status_and_timeframe(
+            for job in self._job_repo.get_jobs_by_status_and_timeframe(
                 status=status, start=start_date, stop=stop_date
             )
         }
@@ -318,7 +345,7 @@ class SchedulerController(pydase.DataService):
             List of job-list entries ordered by descending job ID. A result
             shorter than `limit` means the end of the list has been reached.
         """
-        return JobRepository.get_job_list(
+        return self._job_repo.get_job_list(
             statuses=[JobStatus.PROCESSED], before_id=before_id, limit=limit
         )
 
@@ -333,7 +360,7 @@ class SchedulerController(pydase.DataService):
         Returns:
             List of job-list entries ordered by descending job ID.
         """
-        return JobRepository.get_job_list(
+        return self._job_repo.get_job_list(
             statuses=[JobStatus.PROCESSING, JobStatus.SUBMITTED], limit=limit
         )
 
@@ -346,8 +373,10 @@ class SchedulerController(pydase.DataService):
         Returns:
             The job record.
         """
-        return JobRepository.get_job_by_id(
-            job_id=job_id, load_experiment_source=True, load_scan_parameters=True
+        return self._job_repo.get_job_by_id(
+            job_id=job_id,
+            load_experiment_source=True,
+            load_scan_parameters=True,
         )
 
     def get_job_run_by_id(self, *, job_id: int) -> JobRun:
@@ -359,7 +388,7 @@ class SchedulerController(pydase.DataService):
         Returns:
             The associated run record.
         """
-        return JobRunRepository.get_run_by_job_id(job_id=job_id)
+        return self._job_run_repo.get_run_by_job_id(job_id=job_id)
 
     async def _cast_scan_values_to_param_type(
         self,
@@ -388,11 +417,12 @@ class SchedulerController(pydase.DataService):
             )
 
         else:
-            current_value = ParametersRepository.get_shared_parameter_by_id(
+            current_value = self._parameters_repository.get_shared_parameter_by_id(
                 parameter_id=parameter_id
             )
-            if current_value is None:
-                return values
+
+        if current_value is None:
+            return values
 
         current_type = type(current_value)
         return [current_type(value) for value in values]

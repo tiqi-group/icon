@@ -1,16 +1,18 @@
+import datetime
 import enum
 import logging
 from collections.abc import Sequence
 
+import pytz
 import sqlalchemy.exc
 import sqlalchemy.orm.session
 from sqlalchemy import select, update
+from sqlalchemy.engine import Engine
 
-from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.models.enums import DeviceStatus
 from icon.server.data_access.models.sqlite.device import Device
 from icon.server.data_access.sqlalchemy_dict_encoder import SQLAlchemyDictEncoder
-from icon.server.web_server.socketio_emit_queue import emit_queue
+from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 logger = logging.getLogger(__name__)
 
@@ -26,35 +28,45 @@ class DeviceRepository:
     All methods open their own SQLAlchemy session and return detached ORM objects.
     """
 
-    @staticmethod
-    def add_device(*, device: Device) -> Device:
+    def __init__(self, engine: Engine, emit_queue: EmitQueue) -> None:
+        self.engine = engine
+        self.emit_queue = emit_queue
+
+    def add_device(
+        self,
+        *,
+        device: Device,
+        timezone: pytz.BaseTzInfo,
+    ) -> Device:
         """Insert a new device into the database.
 
         Args:
             device: Device instance to persist.
+            timezone: Timezone used for timestamps in the database.
 
         Returns:
             The persisted device with database-generated fields (e.g., `id`) populated.
         """
-        with sqlalchemy.orm.session.Session(engine) as session:
+        with sqlalchemy.orm.session.Session(self.engine) as session:
+            device.created = datetime.datetime.now(timezone)
             session.add(device)
             session.commit()
             session.refresh(device)
             logger.debug("Added new device %s", device)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "device.new",
                 "data": {
-                    "device": SQLAlchemyDictEncoder.encode(obj=device),
+                    "device": SQLAlchemyDictEncoder(timezone).encode(obj=device),
                 },
             }
         )
 
         return device
 
-    @staticmethod
     def update_device(
+        self,
         *,
         name: str,
         url: str | None = None,
@@ -90,11 +102,11 @@ class DeviceRepository:
         }
 
         if "url" in updated_properties:
-            device = DeviceRepository.get_device_by_name(name=name)
+            device = self.get_device_by_name(name=name)
             if device.status == DeviceStatus.ENABLED:
                 raise RuntimeError("Cannot change url of an enabled device")
 
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.session.Session(self.engine) as session:
             session.execute(
                 update(Device).where(Device.name == name).values(updated_properties)
             )
@@ -115,7 +127,7 @@ class DeviceRepository:
         if "status" in updated_properties:
             serialized_properties["reachable"] = False
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "device.update",
                 "data": {
@@ -127,8 +139,8 @@ class DeviceRepository:
 
         return device
 
-    @staticmethod
     def get_devices_by_status(
+        self,
         *,
         status: DeviceStatus | None = None,
     ) -> Sequence[Device]:
@@ -140,7 +152,7 @@ class DeviceRepository:
         Returns:
             All devices matching the filter (or all devices if no filter is given).
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.session.Session(self.engine) as session:
             stmt = sqlalchemy.select(Device)
 
             if status is not None:
@@ -148,8 +160,7 @@ class DeviceRepository:
 
             return session.execute(stmt).scalars().all()
 
-    @staticmethod
-    def get_device_by_id(*, id: int) -> Device:
+    def get_device_by_id(self, *, id: int) -> Device:
         """Return a device by database ID.
 
         Args:
@@ -161,12 +172,11 @@ class DeviceRepository:
         Raises:
             NoResultFound: If no device exists with the given ID.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.session.Session(self.engine) as session:
             stmt = sqlalchemy.select(Device).where(Device.id == id)
             return session.execute(stmt).scalar_one()
 
-    @staticmethod
-    def get_device_by_name(*, name: str) -> Device:
+    def get_device_by_name(self, *, name: str) -> Device:
         """Return a device by unique name.
 
         Args:
@@ -176,10 +186,10 @@ class DeviceRepository:
             The matching device.
 
         Raises:
-            NoDeviceFoundError: If no device exists with the given name.
+            NoDeviceFoundError: If no device with the given name exists.
         """
         try:
-            with sqlalchemy.orm.Session(engine) as session:
+            with sqlalchemy.orm.session.Session(self.engine) as session:
                 stmt = sqlalchemy.select(Device).where(Device.name == name)
                 return session.execute(stmt).scalar_one()
         except sqlalchemy.exc.NoResultFound:
@@ -187,13 +197,12 @@ class DeviceRepository:
                 f"Device with name {name!r} does not exist.",
             ) from None
 
-    @staticmethod
-    def get_all_device_names() -> Sequence[str]:
+    def get_all_device_names(self) -> Sequence[str]:
         """Return the names of all devices.
 
         Returns:
             List of device names.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.session.Session(self.engine) as session:
             stmt = sqlalchemy.select(Device.name)
             return session.execute(stmt).scalars().all()

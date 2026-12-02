@@ -15,8 +15,10 @@ from icon.server.pre_processing.worker import (
     create_hardware_instructions,
 )
 from icon.server.shared_resource_manager import ScanProgress
+from tests.mock_config import mock_config
 
 if TYPE_CHECKING:
+
     from icon.server.hardware_processing.task import HardwareProcessingTask
 
 # Fixed reference point: the parameter-update timestamp the consumer compares against.
@@ -86,6 +88,7 @@ def _fake_task(
 def _make_worker() -> tuple[PreProcessingWorker, queue.PriorityQueue[Any]]:
     hw_queue: queue.PriorityQueue[Any] = queue.PriorityQueue()
     worker = PreProcessingWorker(
+        config=mock_config(),
         worker_number=0,
         pre_processing_queue=queue.PriorityQueue(),
         update_queue=multiprocessing.Queue(),
@@ -96,6 +99,10 @@ def _make_worker() -> tuple[PreProcessingWorker, queue.PriorityQueue[Any]]:
             ScanProgress=ScanProgress,
         ),
         experiment_library_client=MagicMock(),
+        parameters_repository=MagicMock(),
+        experiment_data_repo=MagicMock(),
+        job_run_repo=MagicMock(),
+        job_repo=MagicMock(),
     )
     worker._scan_progress.start(RUN_ID)
     return worker, hw_queue
@@ -116,7 +123,7 @@ def _run_regenerate(worker: PreProcessingWorker, status: JobRunStatus) -> MagicM
             "icon.server.pre_processing.worker.create_hardware_instructions",
             return_value=b"REGENERATED",
         ) as generate,
-        patch("icon.server.pre_processing.worker.JobRunRepository") as repo,
+        patch.object(worker, "_job_run_repository") as repo,
     ):
         repo.get_run_by_job_id.return_value = _run_mock(status)
         worker._regenerate_outdated_jobs(
@@ -155,7 +162,8 @@ def test_regenerate_stops_when_paused() -> None:
     assert worker._outdated_tasks.qsize() == NUM_TASKS
 
 
-def test_regenerate_does_not_regenerate_realtime_tasks() -> None:
+def test_regenerate_does_not_regenerate_realtime_tasks(
+) -> None:
     """Realtime tasks keep their last-generated hardware instructions, never the generic regen."""
     worker, submitted = _make_worker()
     stale = _fake_task(created=PARAM_UPDATE_TS - timedelta(seconds=10), realtime=True)
@@ -182,7 +190,8 @@ def test_regenerate_drops_cancelled_tasks() -> None:
     assert worker._outdated_tasks.qsize() == 0
 
 
-def test_regenerate_uses_updated_parameters_after_pause() -> None:
+def test_regenerate_uses_updated_parameters_after_pause(
+) -> None:
     """A parameter changed during a pause is applied when a stale task is regenerated."""
     worker, submitted = _make_worker()
     worker._parameter_dict = {"freq": UPDATED_FREQ}
@@ -205,7 +214,7 @@ def test_no_tight_loop_on_realtime_resume() -> None:
     stale by a parameter update during a pause bounces between the consumer (which
     resubmits it) and the hardware worker (which re-diverts it as outdated). Any fix
     -- refreshing the task, dropping it, or exempting realtime from the staleness
-    divert -- must make the round-trip terminate.
+    must make the round-trip terminate.
     """
     worker, submitted = _make_worker()
     worker._outdated_tasks.put(
