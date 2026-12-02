@@ -33,21 +33,6 @@ def run_cancelled_or_failed(job_run: JobRun) -> bool:
     return False
 
 
-def job_run_cancelled_or_failed(*, engine: Engine, job_id: int) -> bool:
-    """Check if a job's run was cancelled or failed.
-
-    Args:
-        engine: SQLAlchemy engine to query the database with.
-        job_id: ID of the job whose run should be checked.
-
-    Returns:
-        True if the run status is CANCELLED or FAILED, False otherwise.
-    """
-    return run_cancelled_or_failed(
-        JobRunRepository(engine=engine).get_run_by_job_id(job_id=job_id)
-    )
-
-
 class JobRunRepository:
     """Repository for `JobRun` entities.
 
@@ -56,13 +41,13 @@ class JobRunRepository:
     Emits Socket.IO events when job runs are updated.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, emit_queue: EmitQueue) -> None:
         self.engine = engine
+        self.emit_queue = emit_queue
 
     def update_run_by_id(
         self,
         *,
-        emit_queue: EmitQueue,
         run_id: int,
         status: JobRunStatus,
         log: str | None = None,
@@ -71,7 +56,6 @@ class JobRunRepository:
         """Update a job run by ID and emit an update event.
 
         Args:
-            emit_queue: Queue for socket.io events.
             run_id: The ID of the job run to update.
             status: New status of the run.
             log: Optional log message (e.g. failure reason).
@@ -99,7 +83,7 @@ class JobRunRepository:
 
             logger.debug("Updated run %s", run)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "job_run.update",
                 "data": {
@@ -256,7 +240,6 @@ class JobRunRepository:
     def try_update_run_by_id(
         self,
         *,
-        emit_queue: EmitQueue,
         run_id: int,
         status: JobRunStatus,
         log: str | None = None,
@@ -265,7 +248,6 @@ class JobRunRepository:
         """Update a job run, logging any failure instead of raising.
 
         Args:
-            emit_queue: Queue for socket.io events.
             run_id: The ID of the job run to update.
             status: New status of the run.
             log: Optional log message (e.g. failure reason).
@@ -277,7 +259,6 @@ class JobRunRepository:
         """
         try:
             return self.update_run_by_id(
-                emit_queue=emit_queue,
                 run_id=run_id,
                 status=status,
                 log=log,

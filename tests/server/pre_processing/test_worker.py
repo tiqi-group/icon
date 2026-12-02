@@ -18,7 +18,6 @@ from icon.server.shared_resource_manager import ScanProgress
 from tests.mock_config import mock_config
 
 if TYPE_CHECKING:
-    from sqlalchemy.engine import Engine
 
     from icon.server.hardware_processing.task import HardwareProcessingTask
 
@@ -86,9 +85,7 @@ def _fake_task(
     )
 
 
-def _make_worker(
-    engine: Engine,
-) -> tuple[PreProcessingWorker, queue.PriorityQueue[Any]]:
+def _make_worker() -> tuple[PreProcessingWorker, queue.PriorityQueue[Any]]:
     hw_queue: queue.PriorityQueue[Any] = queue.PriorityQueue()
     worker = PreProcessingWorker(
         config=mock_config(),
@@ -102,9 +99,10 @@ def _make_worker(
             ScanProgress=ScanProgress,
         ),
         experiment_library_client=MagicMock(),
-        engine=engine,
         parameters_repository=MagicMock(),
-        emit_queue=MagicMock(),
+        experiment_data_repo=MagicMock(),
+        job_run_repo=MagicMock(),
+        job_repo=MagicMock(),
     )
     worker._scan_progress.start(RUN_ID)
     return worker, hw_queue
@@ -135,9 +133,9 @@ def _run_regenerate(worker: PreProcessingWorker, status: JobRunStatus) -> MagicM
     return generate
 
 
-def test_regenerate_only_regenerates_stale_tasks(database: Engine) -> None:
+def test_regenerate_only_regenerates_stale_tasks() -> None:
     """Pause-diverted (fresh) tasks must not be needlessly regenerated."""
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     stale = _fake_task(created=PARAM_UPDATE_TS - timedelta(seconds=10))
     fresh = _fake_task(created=PARAM_UPDATE_TS + timedelta(seconds=10))
     worker._outdated_tasks.put(stale)
@@ -151,9 +149,9 @@ def test_regenerate_only_regenerates_stale_tasks(database: Engine) -> None:
     assert fresh.hardware_instructions == b"ORIGINAL"
 
 
-def test_regenerate_stops_when_paused(database: Engine) -> None:
+def test_regenerate_stops_when_paused() -> None:
     """Draining must stop without feeding a paused hardware worker."""
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     worker._outdated_tasks.put(_fake_task(created=PARAM_UPDATE_TS))
     worker._outdated_tasks.put(_fake_task(created=PARAM_UPDATE_TS))
 
@@ -165,10 +163,9 @@ def test_regenerate_stops_when_paused(database: Engine) -> None:
 
 
 def test_regenerate_does_not_regenerate_realtime_tasks(
-    database: Engine,
 ) -> None:
     """Realtime tasks keep their last-generated hardware instructions, never the generic regen."""
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     stale = _fake_task(created=PARAM_UPDATE_TS - timedelta(seconds=10), realtime=True)
     worker._outdated_tasks.put(stale)
 
@@ -179,9 +176,9 @@ def test_regenerate_does_not_regenerate_realtime_tasks(
     assert stale.hardware_instructions == b"ORIGINAL"
 
 
-def test_regenerate_drops_cancelled_tasks(database: Engine) -> None:
+def test_regenerate_drops_cancelled_tasks() -> None:
     """Cancelled jobs' tasks are accounted for directly, not bounced through HW."""
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     worker._outdated_tasks.put(_fake_task(created=PARAM_UPDATE_TS))
     worker._outdated_tasks.put(_fake_task(created=PARAM_UPDATE_TS))
 
@@ -194,10 +191,9 @@ def test_regenerate_drops_cancelled_tasks(database: Engine) -> None:
 
 
 def test_regenerate_uses_updated_parameters_after_pause(
-    database: Engine,
 ) -> None:
     """A parameter changed during a pause is applied when a stale task is regenerated."""
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     worker._parameter_dict = {"freq": UPDATED_FREQ}
     worker._device_order = DEVICE_ORDER
     stale = _fake_task(created=PARAM_UPDATE_TS - timedelta(seconds=10))
@@ -211,7 +207,7 @@ def test_regenerate_uses_updated_parameters_after_pause(
     assert generate.call_args.kwargs["device_order"] == DEVICE_ORDER
 
 
-def test_no_tight_loop_on_realtime_resume(database: Engine) -> None:
+def test_no_tight_loop_on_realtime_resume() -> None:
     """The consumer<->hardware-worker round-trip must terminate for a realtime scan.
 
     Reproduces the resume-after-parameter-update tight loop: a realtime task made
@@ -220,7 +216,7 @@ def test_no_tight_loop_on_realtime_resume(database: Engine) -> None:
     -- refreshing the task, dropping it, or exempting realtime from the staleness
     must make the round-trip terminate.
     """
-    worker, submitted = _make_worker(database)
+    worker, submitted = _make_worker()
     worker._outdated_tasks.put(
         _fake_task(created=PARAM_UPDATE_TS - timedelta(seconds=10), realtime=True)
     )

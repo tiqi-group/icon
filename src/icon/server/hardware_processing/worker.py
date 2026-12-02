@@ -23,10 +23,6 @@ from icon.server.data_access.models.enums import DeviceStatus, JobRunStatus
 from icon.server.data_access.models.sqlite.scan_parameter import (
     contains_realtime_parameter,
 )
-from icon.server.data_access.repositories.device_repository import DeviceRepository
-from icon.server.data_access.repositories.job_run_repository import (
-    JobRunRepository,
-)
 from icon.server.hardware_processing.hardware_controller import HardwareController
 from icon.server.hardware_processing.utils import extract_hardware_error_message
 from icon.server.post_processing.task import PostProcessingTask
@@ -36,15 +32,16 @@ from icon.server.utils.pydase_client import client_call_with_timeout
 if TYPE_CHECKING:
     import queue
 
-    from sqlalchemy.engine import Engine
-
     from icon.config.config import Config
     from icon.server.data_access.experiment_data import DatabaseValueType
     from icon.server.data_access.models.sqlite.device import Device
+    from icon.server.data_access.repositories.device_repository import DeviceRepository
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
     from icon.server.hardware_processing.devices import Devices, Hardware
     from icon.server.hardware_processing.task import HardwareProcessingTask
     from icon.server.shared_resource_manager import SharedResourceManager
-    from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +150,8 @@ class HardwareProcessingWorker(multiprocessing.Process):
         manager: SharedResourceManager,
         devices: Devices,
         config: Config,
-        engine: Engine,
-        emit_queue: EmitQueue,
+        device_repo: DeviceRepository,
+        job_run_repo: JobRunRepository,
     ) -> None:
         super().__init__()
         self._queue = hardware_processing_queue
@@ -165,11 +162,10 @@ class HardwareProcessingWorker(multiprocessing.Process):
         self._executor_size = 0
         self._main_device_start_delay = config.get().hardware.main_device_start_delay
         self._icon_config = config
-        self._emit_queue = emit_queue
 
         self._devices = devices
-        self._device_repo = DeviceRepository(engine)
-        self._job_run_repo = JobRunRepository(engine)
+        self._device_repo = device_repo
+        self._job_run_repo = job_run_repo
 
     def _start_delay(self, device_index: int, num_devices: int) -> float:
         """Returns the delay to apply before starting a device.
@@ -422,7 +418,6 @@ class HardwareProcessingWorker(multiprocessing.Process):
 
                     # Keep the status of runs cancelled in the meantime.
                     self._job_run_repo.try_update_run_by_id(
-                        emit_queue=self._emit_queue,
                         run_id=task.pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
                         log=err_msgs,
@@ -434,7 +429,6 @@ class HardwareProcessingWorker(multiprocessing.Process):
                     task.pre_processing_task.job_run.id,
                 )
                 self._job_run_repo.try_update_run_by_id(
-                    emit_queue=self._emit_queue,
                     run_id=task.pre_processing_task.job_run.id,
                     status=JobRunStatus.FAILED,
                     log=str(e),

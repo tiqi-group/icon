@@ -28,20 +28,19 @@ class DeviceRepository:
     All methods open their own SQLAlchemy session and return detached ORM objects.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, emit_queue: EmitQueue) -> None:
         self.engine = engine
+        self.emit_queue = emit_queue
 
     def add_device(
         self,
         *,
-        emit_queue: EmitQueue,
         device: Device,
         timezone: pytz.BaseTzInfo,
     ) -> Device:
         """Insert a new device into the database.
 
         Args:
-            emit_queue: Queue for socket.io events.
             device: Device instance to persist.
             timezone: Timezone used for timestamps in the database.
 
@@ -55,7 +54,7 @@ class DeviceRepository:
             session.refresh(device)
             logger.debug("Added new device %s", device)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "device.new",
                 "data": {
@@ -69,7 +68,6 @@ class DeviceRepository:
     def update_device(
         self,
         *,
-        emit_queue: EmitQueue,
         name: str,
         url: str | None = None,
         status: DeviceStatus | None = None,
@@ -79,7 +77,6 @@ class DeviceRepository:
         """Update an existing device by name.
 
         Args:
-            emit_queue: Queue for socket.io events.
             name: Unique device name.
             url: New device URL (cannot change if the device is enabled).
             status: New device status (enabled/disabled).
@@ -130,7 +127,7 @@ class DeviceRepository:
         if "status" in updated_properties:
             serialized_properties["reachable"] = False
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "device.update",
                 "data": {

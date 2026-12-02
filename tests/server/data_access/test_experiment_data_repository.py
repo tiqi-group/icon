@@ -424,12 +424,14 @@ def test_failed_data_point_emits_no_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     emit_queue = MagicMock()
-    repo = Repo(h5_dir=tmp_path, timeout=10, engine=MagicMock(), emit_queue=emit_queue)
-    monkeypatch.setattr(
-        experiment_data_repository,
-        "get_filename_by_job_id",
-        lambda **_: "job-1.h5",
+    repo = Repo(
+        h5_dir=tmp_path,
+        timeout=10,
+        emit_queue=emit_queue,
+        job_repo=MagicMock(),
+        job_run_repo=MagicMock(),
     )
+    monkeypatch.setattr(repo, "get_filename_by_job_id", lambda **_: "job-1.h5")
     with h5py.File(tmp_path / "job-1.h5", "w") as h5file:
         _prepare_metadata(h5file)
 
@@ -449,7 +451,7 @@ def _write_instruction_file(path: Path, entries: list[tuple[int, str]]) -> None:
 
 
 def _fake_recent_runs(
-    monkeypatch: pytest.MonkeyPatch, scheduled_times: list[str]
+    monkeypatch: pytest.MonkeyPatch, repo: Repo, scheduled_times: list[str]
 ) -> None:
     """Stub the run table lookup, newest run first.
 
@@ -457,24 +459,34 @@ def _fake_recent_runs(
     "scheduled time" of "job-1" stands for the file job-1.h5.
     """
     monkeypatch.setattr(
-        experiment_data_repository.JobRunRepository,
-        "get_recent_scheduled_times",
-        lambda self, *, limit: scheduled_times[:limit],  # noqa: ARG005
+        repo,
+        "job_run_repo",
+        MagicMock(
+            get_recent_scheduled_times=MagicMock(
+                side_effect=lambda *, limit: scheduled_times[:limit]
+            )
+        ),
     )
 
 
 def test_get_hardware_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = Repo(h5_dir=tmp_path, timeout=10, engine=MagicMock(), emit_queue=MagicMock())
+    repo = Repo(
+        h5_dir=tmp_path,
+        timeout=10,
+        emit_queue=MagicMock(),
+        job_repo=MagicMock(),
+        job_run_repo=MagicMock(),
+    )
     unknown_job_id = 42
 
-    def filename(*, engine: Any, job_id: int) -> str:  # noqa: ARG001
+    def filename(*, job_id: int) -> str:
         if job_id == unknown_job_id:
             raise NoResultFound
         return f"job-{job_id}.h5"
 
-    monkeypatch.setattr(experiment_data_repository, "get_filename_by_job_id", filename)
+    monkeypatch.setattr(repo, "get_filename_by_job_id", filename)
 
     # Two jobs; instructions are stored deduplicated: the entry index marks the
     # data point at which the instructions changed.
@@ -485,7 +497,7 @@ def test_get_hardware_instructions(
     # A newer file without instructions must be skipped for the latest scope.
     with h5py.File(tmp_path / "job-3.h5", "w"):
         pass
-    _fake_recent_runs(monkeypatch, ["job-3", "job-2", "job-1", "job-0"])
+    _fake_recent_runs(monkeypatch, repo, ["job-3", "job-2", "job-1", "job-0"])
 
     # latest: newest file that has instructions
     assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-2a"
@@ -516,7 +528,11 @@ def test_get_hardware_instructions(
     )
     assert repo.get_hardware_instructions(device_id="RFSoC", job_id=39) is None
     repo = Repo(
-        h5_dir=tmp_path / "x", timeout=10, engine=MagicMock(), emit_queue=MagicMock()
+        h5_dir=tmp_path / "x",
+        timeout=10,
+        emit_queue=MagicMock(),
+        job_repo=MagicMock(),
+        job_run_repo=MagicMock(),
     )
     assert repo.get_hardware_instructions(device_id="RFSoC") is None
 
@@ -524,7 +540,13 @@ def test_get_hardware_instructions(
 def test_get_hardware_instructions_only_searches_recent_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = Repo(h5_dir=tmp_path, timeout=10, engine=MagicMock(), emit_queue=MagicMock())
+    repo = Repo(
+        h5_dir=tmp_path,
+        timeout=10,
+        emit_queue=MagicMock(),
+        job_repo=MagicMock(),
+        job_run_repo=MagicMock(),
+    )
 
     limit = experiment_data_repository.MOST_RECENT_JOB_RUNS
     # Only the oldest run has instructions, and it is pushed out of the window
@@ -534,23 +556,29 @@ def test_get_hardware_instructions_only_searches_recent_runs(
         with h5py.File(tmp_path / f"job-{i:02d}.h5", "w"):
             pass
     newest_first = [f"job-{i:02d}" for i in range(limit, -1, -1)]
-    _fake_recent_runs(monkeypatch, newest_first)
+    _fake_recent_runs(monkeypatch, repo, newest_first)
 
     assert repo.get_hardware_instructions(device_id="RFSoC") is None
 
     # Within the window it is found again.
-    _fake_recent_runs(monkeypatch, newest_first[1:])
+    _fake_recent_runs(monkeypatch, repo, newest_first[1:])
     assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-old"
 
 
 def test_get_hardware_instructions_skips_runs_without_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = Repo(h5_dir=tmp_path, timeout=10, engine=MagicMock(), emit_queue=MagicMock())
+    repo = Repo(
+        h5_dir=tmp_path,
+        timeout=10,
+        emit_queue=MagicMock(),
+        job_repo=MagicMock(),
+        job_run_repo=MagicMock(),
+    )
 
     # The newest run's file was archived or never written; the search continues.
     _write_instruction_file(tmp_path / "job-1.h5", [(0, "seq-1a")])
-    _fake_recent_runs(monkeypatch, ["job-2", "job-1"])
+    _fake_recent_runs(monkeypatch, repo, ["job-2", "job-1"])
 
     assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-1a"
 

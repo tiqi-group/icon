@@ -13,9 +13,7 @@ from icon.server.data_access.experiment_data import (
 )
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.repositories.job_run_repository import JobRunRepository
-from icon.server.post_processing import worker as worker_module
 from icon.server.post_processing.worker import PostProcessingWorker
-from tests.mock_config import mock_config
 
 if TYPE_CHECKING:
     import sqlalchemy
@@ -40,16 +38,12 @@ class _SingleTaskQueue:
 
 
 def _run_worker(
-    monkeypatch: pytest.MonkeyPatch,
     *,
     job_id: int,
     run_id: int,
     write: MagicMock,
     engine: Engine,
 ) -> None:
-    monkeypatch.setattr(
-        worker_module.ExperimentDataRepository, "write_experiment_data_by_job_id", write
-    )
     task = SimpleNamespace(
         pre_processing_task=SimpleNamespace(
             job=SimpleNamespace(id=job_id), job_run=SimpleNamespace(id=run_id)
@@ -69,16 +63,15 @@ def _run_worker(
     )
     worker = PostProcessingWorker.__new__(PostProcessingWorker)
     worker._post_processing_queue = _SingleTaskQueue(task)  # type: ignore[assignment]
-    worker._icon_config = mock_config()  # type: ignore[assignment]
-    worker._engine = engine  # type: ignore[assignment]
-    worker._job_run_repo = JobRunRepository(engine)
-    worker._emit_queue = MagicMock()  # type: ignore[assignment]
+    worker._job_run_repo = JobRunRepository(engine, MagicMock())
+    worker._experiment_data_repo = SimpleNamespace(  # type: ignore[assignment]
+        write_experiment_data_by_job_id=write
+    )
     worker.run()
 
 
 @pytest.mark.parametrize("run_status", [JobRunStatus.FAILED, JobRunStatus.CANCELLED])
 def test_tasks_of_stopped_jobs_are_written(
-    monkeypatch: pytest.MonkeyPatch,
     seed_job: SeedJob,
     run_status: JobRunStatus,
     database: Engine,
@@ -87,7 +80,6 @@ def test_tasks_of_stopped_jobs_are_written(
     write = MagicMock()
 
     _run_worker(
-        monkeypatch,
         job_id=job_id,
         run_id=run_id,
         write=write,
@@ -99,23 +91,20 @@ def test_tasks_of_stopped_jobs_are_written(
 
 
 def test_write_error_keeps_log_of_failed_job(
-    monkeypatch: pytest.MonkeyPatch,
     seed_job: SeedJob,
     database: sqlalchemy.engine.Engine,
 ) -> None:
     job_id, run_id = seed_job(
         job_status=JobStatus.PROCESSED, run_status=JobRunStatus.PROCESSING
     )
-    repo = JobRunRepository(database)
+    repo = JobRunRepository(database, MagicMock())
     repo.update_run_by_id(
-        emit_queue=MagicMock(),
         run_id=run_id,
         status=JobRunStatus.FAILED,
         log=HARDWARE_ERROR,
     )
 
     _run_worker(
-        monkeypatch,
         job_id=job_id,
         run_id=run_id,
         write=MagicMock(side_effect=RuntimeError("disk full")),
@@ -129,7 +118,6 @@ def test_write_error_keeps_log_of_failed_job(
 
 @pytest.mark.parametrize("run_status", [JobRunStatus.PROCESSING, JobRunStatus.DONE])
 def test_write_error_fails_active_or_done_job(
-    monkeypatch: pytest.MonkeyPatch,
     seed_job: SeedJob,
     run_status: JobRunStatus,
     database: sqlalchemy.engine.Engine,
@@ -137,13 +125,12 @@ def test_write_error_fails_active_or_done_job(
     job_id, run_id = seed_job(job_status=JobStatus.PROCESSED, run_status=run_status)
 
     _run_worker(
-        monkeypatch,
         job_id=job_id,
         run_id=run_id,
         write=MagicMock(side_effect=RuntimeError("disk full")),
         engine=database,
     )
 
-    job_run = JobRunRepository(database).get_run_by_job_id(job_id=job_id)
+    job_run = JobRunRepository(database, MagicMock()).get_run_by_job_id(job_id=job_id)
     assert job_run.status == JobRunStatus.FAILED
     assert job_run.log == "Post-processing error: disk full"

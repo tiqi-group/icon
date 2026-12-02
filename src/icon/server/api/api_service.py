@@ -28,6 +28,14 @@ if TYPE_CHECKING:
     from icon.server.data_access.reconfigurable_experiment_library_client import (
         ReconfigurableExperimentLibraryClient,
     )
+    from icon.server.data_access.repositories.device_repository import DeviceRepository
+    from icon.server.data_access.repositories.experiment_data_repository import (
+        ExperimentDataRepository,
+    )
+    from icon.server.data_access.repositories.job_repository import JobRepository
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
     from icon.server.data_access.repositories.parameters_repository import (
         ParametersRepository,
     )
@@ -60,6 +68,10 @@ class APIService(pydase.DataService):
         devices: Devices,
         parameters_repository: ParametersRepository,
         engine: Engine,
+        device_repo: DeviceRepository,
+        experiment_data_repo: ExperimentDataRepository,
+        job_run_repo: JobRunRepository,
+        job_repo: JobRepository,
         emit_queue: EmitQueue,
     ) -> None:
         """Create a new APIService.
@@ -72,6 +84,10 @@ class APIService(pydase.DataService):
         devices: Controllers for the hardware devices
         parameters_repository: Repository for shared parameter values.
         engine: SQLAlchemy engine for the SQLite database.
+        device_repo: Repository for device records.
+        experiment_data_repo: Repository for HDF5 experiment data.
+        job_run_repo: Repository for job run records.
+        job_repo: Repository for job records.
         emit_queue: Queue for socket.io events.
         """
         super().__init__()
@@ -81,7 +97,7 @@ class APIService(pydase.DataService):
             config, devices, experiment_library_client, emit_queue
         )
 
-        self.devices = DevicesController(config, engine, emit_queue)
+        self.devices = DevicesController(config, device_repo)
         """Controller for managing external pydase-based devices."""
         self.parameters = ParametersController(
             config, parameters_repository, emit_queue
@@ -93,6 +109,9 @@ class APIService(pydase.DataService):
             parameters_controller=self.parameters,
             parameters_repository=parameters_repository,
             engine=engine,
+            device_repo=device_repo,
+            job_run_repo=job_run_repo,
+            job_repo=job_repo,
             emit_queue=emit_queue,
         )
         """Controller to submit, inspect, and cancel scheduled jobs."""
@@ -102,7 +121,7 @@ class APIService(pydase.DataService):
             config, on_update=status.request_refresh, emit_queue=emit_queue
         )
         """Controller for managing and updating the application's configuration."""
-        self.data = ExperimentDataController(config, engine, emit_queue)
+        self.data = ExperimentDataController(experiment_data_repo, emit_queue)
         """Controller for accessing stored experiment data."""
         self.scans = ScansController(
             pre_processing_update_queues=pre_processing_event_queues

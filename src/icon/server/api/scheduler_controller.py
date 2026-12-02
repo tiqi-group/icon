@@ -51,6 +51,9 @@ class SchedulerController(pydase.DataService):
         parameters_controller: ParametersController,
         parameters_repository: ParametersRepository,
         engine: Engine,
+        device_repo: DeviceRepository,
+        job_run_repo: JobRunRepository,
+        job_repo: JobRepository,
         emit_queue: EmitQueue,
     ) -> None:
         """Create a new SchedulerController.
@@ -64,6 +67,9 @@ class SchedulerController(pydase.DataService):
             parameters_repository: Repository for shared parameter values. Used to
                 read current values of shared parameters when casting scan values.
             engine: SQLAlchemy engine for the SQLite database.
+            device_repo: Repository for device records.
+            job_run_repo: Repository for job run records.
+            job_repo: Repository for job records.
             emit_queue: Queue for socket.io events.
         """
         super().__init__()
@@ -73,8 +79,9 @@ class SchedulerController(pydase.DataService):
         self._parameters_repository = parameters_repository
         self._emit_queue = emit_queue
         self._engine = engine
-        self._device_repo = DeviceRepository(self._engine)
-        self._job_run_repo = JobRunRepository(self._engine)
+        self._device_repo = device_repo
+        self._job_run_repo = job_run_repo
+        self._job_repo = job_repo
 
     def _resolve_display_name(self, parameter_id: str) -> str:
         metadata = self._parameters_controller._all_parameter_metadata.get(parameter_id)
@@ -228,11 +235,7 @@ class SchedulerController(pydase.DataService):
             auto_calibration=auto_calibration,
             debug_mode=git_commit_hash is None,
         )
-        job = JobRepository(
-            pytz.timezone(self._config.get().date.timezone),
-            self._engine,
-            self._emit_queue,
-        ).submit_job(job=job)
+        job = self._job_repo.submit_job(job=job)
 
         return job.id
 
@@ -269,7 +272,6 @@ class SchedulerController(pydase.DataService):
         """
         job_run = self._job_run_repo.get_run_by_job_id(job_id=job_id)
         self._job_run_repo.update_run_by_id(
-            emit_queue=self._emit_queue,
             run_id=job_run.id,
             status=JobRunStatus.PAUSED,
             log="Paused through user interaction.",
@@ -290,7 +292,6 @@ class SchedulerController(pydase.DataService):
         """
         job_run = self._job_run_repo.get_run_by_job_id(job_id=job_id)
         self._job_run_repo.update_run_by_id(
-            emit_queue=self._emit_queue,
             run_id=job_run.id,
             status=JobRunStatus.PROCESSING,
             only_if_status=(JobRunStatus.PAUSED,),
@@ -318,8 +319,8 @@ class SchedulerController(pydase.DataService):
 
         return {
             job.id: job
-            for job in JobRepository.get_jobs_by_status_and_timeframe(
-                engine=self._engine, status=status, start=start_date, stop=stop_date
+            for job in self._job_repo.get_jobs_by_status_and_timeframe(
+                status=status, start=start_date, stop=stop_date
             )
         }
 
@@ -344,11 +345,9 @@ class SchedulerController(pydase.DataService):
             List of job-list entries ordered by descending job ID. A result
             shorter than `limit` means the end of the list has been reached.
         """
-        return JobRepository(
-            pytz.timezone(self._config.get().date.timezone),
-            self._engine,
-            self._emit_queue,
-        ).get_job_list(statuses=[JobStatus.PROCESSED], before_id=before_id, limit=limit)
+        return self._job_repo.get_job_list(
+            statuses=[JobStatus.PROCESSED], before_id=before_id, limit=limit
+        )
 
     def get_active_jobs(
         self, *, limit: int = JOB_LIST_PAGE_SIZE
@@ -361,11 +360,7 @@ class SchedulerController(pydase.DataService):
         Returns:
             List of job-list entries ordered by descending job ID.
         """
-        return JobRepository(
-            pytz.timezone(self._config.get().date.timezone),
-            self._engine,
-            self._emit_queue,
-        ).get_job_list(
+        return self._job_repo.get_job_list(
             statuses=[JobStatus.PROCESSING, JobStatus.SUBMITTED], limit=limit
         )
 
@@ -378,8 +373,7 @@ class SchedulerController(pydase.DataService):
         Returns:
             The job record.
         """
-        return JobRepository.get_job_by_id(
-            engine=self._engine,
+        return self._job_repo.get_job_by_id(
             job_id=job_id,
             load_experiment_source=True,
             load_scan_parameters=True,

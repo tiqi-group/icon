@@ -24,6 +24,12 @@ from icon.server.data_access.db_context.sqlite.migrations import run_migrations
 from icon.server.data_access.reconfigurable_experiment_library_client import (
     ReconfigurableExperimentLibraryClient,
 )
+from icon.server.data_access.repositories.device_repository import DeviceRepository
+from icon.server.data_access.repositories.experiment_data_repository import (
+    ExperimentDataRepository,
+)
+from icon.server.data_access.repositories.job_repository import JobRepository
+from icon.server.data_access.repositories.job_run_repository import JobRunRepository
 from icon.server.data_access.repositories.parameters_repository import (
     ParametersRepository,
 )
@@ -71,6 +77,18 @@ def start_server(config: Config) -> None:
     # Created here, in the main process, before any worker is forked, so that
     # every consumer holds the queue the web server emits from.
     emit_queue: EmitQueue = multiprocessing.Queue()
+    device_repo = DeviceRepository(engine, emit_queue)
+    job_run_repo = JobRunRepository(engine, emit_queue)
+    job_repo = JobRepository(
+        pytz.timezone(config.get().date.timezone), engine, emit_queue
+    )
+    experiment_data_repo = ExperimentDataRepository(
+        h5_dir=Path(config.get().data.results_dir),
+        timeout=config.get().data.h5_open_timeout_seconds,
+        emit_queue=emit_queue,
+        job_repo=job_repo,
+        job_run_repo=job_run_repo,
+    )
 
     parameters_repository = ParametersRepository(
         shared_parameters=SRM.parameters_dict,
@@ -85,6 +103,8 @@ def start_server(config: Config) -> None:
         pre_processing_queue=SRM.pre_processing_queue,
         engine=engine,
         emit_queue=emit_queue,
+        job_run_repo=job_run_repo,
+        job_repo=job_repo,
     )
     scheduler.start()
     children.append(scheduler)
@@ -105,9 +125,10 @@ def start_server(config: Config) -> None:
             pre_processing_queue=SRM.pre_processing_queue,
             update_queue=queue,
             manager=SRM,
-            engine=engine,
             parameters_repository=parameters_repository,
-            emit_queue=emit_queue,
+            experiment_data_repo=experiment_data_repo,
+            job_run_repo=job_run_repo,
+            job_repo=job_repo,
         )
         pre_processing_worker.start()
         children.append(pre_processing_worker)
@@ -122,17 +143,16 @@ def start_server(config: Config) -> None:
         post_processing_queue=post_processing_queue,
         manager=SRM,
         devices=devices,
-        engine=engine,
-        emit_queue=emit_queue,
+        device_repo=device_repo,
+        job_run_repo=job_run_repo,
     )
     hardware_processing_worker.start()
     children.append(hardware_processing_worker)
 
     post_processing_worker = PostProcessingWorker(
-        config=config,
         post_processing_queue=post_processing_queue,
-        engine=engine,
-        emit_queue=emit_queue,
+        experiment_data_repo=experiment_data_repo,
+        job_run_repo=job_run_repo,
     )
     post_processing_worker.start()
     children.append(post_processing_worker)
@@ -146,6 +166,10 @@ def start_server(config: Config) -> None:
                 devices=devices,
                 parameters_repository=parameters_repository,
                 engine=engine,
+                device_repo=device_repo,
+                job_run_repo=job_run_repo,
+                job_repo=job_repo,
+                experiment_data_repo=experiment_data_repo,
                 emit_queue=emit_queue,
             ),
             emit_queue=emit_queue,

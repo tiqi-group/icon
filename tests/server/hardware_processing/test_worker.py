@@ -4,7 +4,7 @@ import queue
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import ANY, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -124,7 +124,6 @@ def _run_worker(
         ),
         try_update_run_by_id=update_run,
     )
-    worker._emit_queue = MagicMock()  # type: ignore[assignment]
     worker.run()
 
     return list(post_processing_queue.queue), update_run, queued_at_update
@@ -151,7 +150,6 @@ def test_run_error_emits_hardware_instructions_before_failing_job() -> None:
     ]
 
     update_run.assert_called_once_with(
-        emit_queue=ANY,
         run_id=RUN_ID,
         status=JobRunStatus.FAILED,
         log="DeviceError ('main') Sequence too long",
@@ -188,7 +186,6 @@ def test_send_error_emits_hardware_instructions_without_running(
         HardwareProcessingError(message=message),
     ]
     update_run.assert_called_once_with(
-        emit_queue=ANY,
         run_id=RUN_ID,
         status=JobRunStatus.FAILED,
         log=f"DeviceError ('sub') {message}",
@@ -212,7 +209,6 @@ def test_errors_of_every_device_are_reported() -> None:
         HardwareProcessingError(message="No response"),
     ]
     update_run.assert_called_once_with(
-        emit_queue=ANY,
         run_id=RUN_ID,
         status=JobRunStatus.FAILED,
         log="DeviceError ('main') Sequence too long; DeviceError ('sub') No response",
@@ -233,7 +229,6 @@ def test_other_errors_only_fail_the_job(monkeypatch: pytest.MonkeyPatch) -> None
     assert tasks == []
     assert not any(controller.sent for controller in controllers.values())
     update_run.assert_called_once_with(
-        emit_queue=ANY,
         run_id=RUN_ID,
         status=JobRunStatus.FAILED,
         log="Failed to set 'x' of device 'pydase_service'",

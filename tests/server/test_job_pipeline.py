@@ -29,6 +29,10 @@ from icon.server.data_access.models.sqlite import Base, ExperimentSource, Job
 from icon.server.data_access.reconfigurable_experiment_library_client import (
     ReconfigurableExperimentLibraryClient,
 )
+from icon.server.data_access.repositories.device_repository import DeviceRepository
+from icon.server.data_access.repositories.experiment_data_repository import (
+    ExperimentDataRepository,
+)
 from icon.server.data_access.repositories.job_repository import JobRepository
 from icon.server.data_access.repositories.job_run_repository import (
     JobRunRepository,
@@ -100,6 +104,8 @@ class Pipeline:
     engine: "Engine"
     config: "Config"
     emit_queue: "EmitQueue"
+    job_repo: "JobRepository"
+    job_run_repo: "JobRunRepository"
 
 
 @pytest.fixture
@@ -123,15 +129,29 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
     # Real queue, created in this process before the workers fork, exactly as in
     # start_server; the workers' puts must reach this same queue object.
     emit_queue: EmitQueue = multiprocessing.Queue()
+    job_run_repo = JobRunRepository(engine, emit_queue)
+    job_repo = JobRepository(
+        pytz.timezone(config.get().date.timezone), engine, emit_queue
+    )
 
     parameters_repository = MagicMock()
     parameters_repository.get_influxdb_parameters.return_value = {}
+
+    experiment_data_repo = ExperimentDataRepository(
+        h5_dir=h5_dir,
+        timeout=config.get().data.h5_open_timeout_seconds,
+        emit_queue=emit_queue,
+        job_repo=job_repo,
+        job_run_repo=job_run_repo,
+    )
 
     scheduler = Scheduler(
         config,
         pre_processing_queue=srm.pre_processing_queue,
         engine=engine,
         emit_queue=emit_queue,
+        job_run_repo=job_run_repo,
+        job_repo=job_repo,
     )
     pre_processing_worker = PreProcessingWorker(
         config=config,
@@ -141,9 +161,10 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         hardware_processing_queue=srm.hardware_processing_queue,
         manager=srm,
         experiment_library_client=ReconfigurableExperimentLibraryClient(config),
-        engine=engine,
         parameters_repository=parameters_repository,
-        emit_queue=emit_queue,
+        experiment_data_repo=experiment_data_repo,
+        job_run_repo=job_run_repo,
+        job_repo=job_repo,
     )
     post_processing_queue: multiprocessing.Queue[PostProcessingTask] = (
         multiprocessing.Queue()
@@ -154,14 +175,13 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         post_processing_queue=post_processing_queue,
         manager=srm,
         devices=Devices(config),
-        engine=engine,
-        emit_queue=emit_queue,
+        device_repo=DeviceRepository(engine, emit_queue),
+        job_run_repo=job_run_repo,
     )
     post_processing_worker = PostProcessingWorker(
-        config=config,
         post_processing_queue=post_processing_queue,
-        engine=engine,
-        emit_queue=emit_queue,
+        experiment_data_repo=experiment_data_repo,
+        job_run_repo=job_run_repo,
     )
 
     processes = [
@@ -174,7 +194,13 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         process.start()
 
     try:
-        yield Pipeline(engine=engine, config=config, emit_queue=emit_queue)
+        yield Pipeline(
+            engine=engine,
+            config=config,
+            emit_queue=emit_queue,
+            job_repo=job_repo,
+            job_run_repo=job_run_repo,
+        )
     finally:
         for process in processes:
             process.terminate()
@@ -183,9 +209,9 @@ def pipeline(tmp_path: Path) -> Iterator[Pipeline]:
         srm.shutdown()
 
 
-def _wait_for_processed(engine: "Engine", job_id: int) -> Job:
+def _wait_for_processed(job_repo: "JobRepository", job_id: int) -> Job:
     deadline = time.monotonic() + TIMEOUT_SECONDS
-    job = JobRepository.get_job_by_id(engine=engine, job_id=job_id)
+    job = job_repo.get_job_by_id(job_id=job_id)
     while job.status != JobStatus.PROCESSED:
         if time.monotonic() > deadline:
             pytest.fail(
@@ -193,12 +219,12 @@ def _wait_for_processed(engine: "Engine", job_id: int) -> Job:
                 f"{TIMEOUT_SECONDS}s (status: {job.status})"
             )
         time.sleep(0.2)
-        job = JobRepository.get_job_by_id(engine=engine, job_id=job_id)
+        job = job_repo.get_job_by_id(job_id=job_id)
     return job
 
 
 def test_job_runs_through_the_whole_pipeline(pipeline: Pipeline) -> None:
-    engine, config = pipeline.engine, pipeline.config
+    engine = pipeline.engine
 
     with sqlalchemy.orm.Session(engine) as session:
         source = ExperimentSource(experiment_id=EXPERIMENT_ID)
@@ -207,16 +233,14 @@ def test_job_runs_through_the_whole_pipeline(pipeline: Pipeline) -> None:
         source_id = source.id
 
     job = Job(experiment_source_id=source_id)
-    JobRepository(
-        pytz.timezone(config.get().date.timezone), engine, pipeline.emit_queue
-    ).submit_job(job=job)
+    pipeline.job_repo.submit_job(job=job)
 
-    _wait_for_processed(engine, job.id)
+    _wait_for_processed(pipeline.job_repo, job.id)
 
-    run = JobRunRepository(engine).get_run_by_job_id(job_id=job.id)
+    run = pipeline.job_run_repo.get_run_by_job_id(job_id=job.id)
     assert run.status is JobRunStatus.DONE
 
-    result_files = list(Path(config.get().data.results_dir).glob("*.h5"))
+    result_files = list(Path(pipeline.config.get().data.results_dir).glob("*.h5"))
     assert len(result_files) == 1
     with h5py.File(result_files[0], "r") as h5file:
         assert h5file.attrs["experiment_id"] == EXPERIMENT_ID

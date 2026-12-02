@@ -11,7 +11,6 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from pathlib import Path
 from typing import TYPE_CHECKING, Self, TypeVar
 
 import psutil
@@ -25,13 +24,7 @@ from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.scan_parameter import (
     contains_realtime_parameter,
 )
-from icon.server.data_access.repositories.experiment_data_repository import (
-    ExperimentDataRepository,
-)
-from icon.server.data_access.repositories.job_repository import JobRepository
 from icon.server.data_access.repositories.job_run_repository import (
-    JobRunRepository,
-    job_run_cancelled_or_failed,
     run_cancelled_or_failed,
 )
 from icon.server.fitting.auto_fit import try_auto_fit
@@ -41,14 +34,19 @@ from icon.server.utils.handle_keyboard_interrupt import handle_keyboard_interrup
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-    from sqlalchemy.engine import Engine
-
     from icon.config.config import Config
     from icon.server.data_access.experiment_library_client import (
         ExperimentLibraryClient,
     )
     from icon.server.data_access.models.sqlite.job import Job
     from icon.server.data_access.models.sqlite.job_run import JobRun
+    from icon.server.data_access.repositories.experiment_data_repository import (
+        ExperimentDataRepository,
+    )
+    from icon.server.data_access.repositories.job_repository import JobRepository
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
     from icon.server.data_access.repositories.parameters_repository import (
         ParametersRepository,
     )
@@ -58,7 +56,6 @@ if TYPE_CHECKING:
         SharedResourceManager,
     )
     from icon.server.utils.types import UpdateQueue
-    from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 logger = logging.getLogger(__name__)
 
@@ -200,9 +197,10 @@ class PreProcessingWorker(multiprocessing.Process):
         hardware_processing_queue: queue.PriorityQueue[HardwareProcessingTask],
         manager: SharedResourceManager,
         experiment_library_client: ExperimentLibraryClient,
-        engine: Engine,
         parameters_repository: ParametersRepository,
-        emit_queue: EmitQueue,
+        experiment_data_repo: ExperimentDataRepository,
+        job_run_repo: JobRunRepository,
+        job_repo: JobRepository,
     ) -> None:
         super().__init__()
         self._parameters_repository = parameters_repository
@@ -222,14 +220,9 @@ class PreProcessingWorker(multiprocessing.Process):
         )
         self._experiment_library_client = experiment_library_client
         self._icon_config = config
-        self._emit_queue = emit_queue
-        self._engine = engine
-        self._job_run_repository = JobRunRepository(self._engine)
-
-    def experiment_data_repo(self) -> ExperimentDataRepository:
-        return ExperimentDataRepository.from_config(
-            self._icon_config, engine=self._engine, emit_queue=self._emit_queue
-        )
+        self._job_run_repository = job_run_repo
+        self._job_repo = job_repo
+        self._experiment_data_repo = experiment_data_repo
 
     @handle_keyboard_interrupt(logger)
     def run(self) -> None:
@@ -255,7 +248,6 @@ class PreProcessingWorker(multiprocessing.Process):
                     )
 
                     self._job_run_repository.update_run_by_id(
-                        emit_queue=self._emit_queue,
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.DONE,
                         only_if_status=(
@@ -264,12 +256,10 @@ class PreProcessingWorker(multiprocessing.Process):
                         ),
                     )
                     try_auto_fit(
-                        engine=self._engine,
-                        h5_dir=Path(self._icon_config.get().data.results_dir),
+                        self._experiment_data_repo,
+                        self._job_repo,
                         job_id=pre_processing_task.job.id,
                         experiment_source_id=pre_processing_task.job.experiment_source_id,
-                        timeout=self._icon_config.get().data.h5_open_timeout_seconds,
-                        emit_queue=self._emit_queue,
                     )
                 except Exception as e:
                     logger.exception(
@@ -277,7 +267,6 @@ class PreProcessingWorker(multiprocessing.Process):
                     )
 
                     self._job_run_repository.try_update_run_by_id(
-                        emit_queue=self._emit_queue,
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
                         log=str(e),
@@ -287,9 +276,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         ),
                     )
                 finally:
-                    JobRepository.update_job_status(
-                        engine=self._engine,
-                        emit_queue=self._emit_queue,
+                    self._job_repo.update_job_status(
                         job_id=pre_processing_task.job.id,
                         status=JobStatus.PROCESSED,
                     )
@@ -302,7 +289,6 @@ class PreProcessingWorker(multiprocessing.Process):
         job = pre_processing_task.job
 
         claimed = self._job_run_repository.update_run_by_id(
-            emit_queue=self._emit_queue,
             run_id=pre_processing_task.job_run.id,
             status=JobRunStatus.PROCESSING,
             only_if_status=(JobRunStatus.PENDING,),
@@ -310,7 +296,7 @@ class PreProcessingWorker(multiprocessing.Process):
         if claimed is None:
             return
 
-        self.experiment_data_repo().initialize_for_job_id(job_id=job.id)
+        self._experiment_data_repo.initialize_for_job_id(job_id=job.id)
 
         namespace = ExperimentIdentifier.from_str(job.experiment_source.experiment_id)
         # Clear the worker's parameter dict for the new job
@@ -338,7 +324,7 @@ class PreProcessingWorker(multiprocessing.Process):
             )
         )
 
-        self.experiment_data_repo().update_metadata_by_job_id(
+        self._experiment_data_repo.update_metadata_by_job_id(
             job_id=job.id,
             number_of_shots=job.number_of_shots,
             repetitions=job.repetitions,
@@ -409,7 +395,7 @@ class PreProcessingWorker(multiprocessing.Process):
         if mode == ParamUpdateMode.ONLY_NEW_PARAMETERS:
             if new_parameters:
                 self._parameter_dict.update(new_parameters)
-            self.experiment_data_repo().write_parameter_update_by_job_id(
+            self._experiment_data_repo.write_parameter_update_by_job_id(
                 job_id=pre_processing_task.job.id,
                 timestamp=self._global_parameter_timestamp.isoformat(),
                 parameter_values=self._parameter_dict,
@@ -440,7 +426,7 @@ class PreProcessingWorker(multiprocessing.Process):
 
         self._parameter_dict = {**self._parameter_dict, **global_values, **local_values}
 
-        self.experiment_data_repo().write_parameter_update_by_job_id(
+        self._experiment_data_repo.write_parameter_update_by_job_id(
             job_id=pre_processing_task.job.id,
             timestamp=self._global_parameter_timestamp.isoformat(),
             parameter_values=self._parameter_dict,
@@ -663,9 +649,10 @@ class PreProcessingWorker(multiprocessing.Process):
             if self._data_points_to_process.qsize() == 0:
                 self._data_points_to_process.put((next(realtime_scan_counter), {}))
             for index, data_point in consume_queue(self._data_points_to_process):
-                if job_run_cancelled_or_failed(
-                    engine=self._engine,
-                    job_id=pre_processing_task.job.id,
+                if run_cancelled_or_failed(
+                    self._job_run_repository.get_run_by_job_id(
+                        job_id=pre_processing_task.job.id
+                    )
                 ):
                     return
                 self._handle_parameter_updates(pre_processing_task, namespace=namespace)

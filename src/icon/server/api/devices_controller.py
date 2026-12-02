@@ -8,7 +8,6 @@ import pytz
 import socketio.exceptions
 from pydase.task.decorator import task
 from socketio.exceptions import BadNamespaceError  # type: ignore
-from sqlalchemy.engine import Engine
 
 from icon.config.config import Config
 from icon.serialization.serializer import dump
@@ -19,7 +18,6 @@ from icon.server.data_access.repositories.device_repository import DeviceReposit
 from icon.server.data_access.sqlalchemy_dict_encoder import SQLAlchemyDictEncoder
 from icon.server.utils.pydase_client import client_call_with_timeout
 from icon.server.utils.scannable_device_parameters import get_scannable_params_list
-from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 if TYPE_CHECKING:
     from pydase.client.proxy_class import ProxyClass
@@ -43,16 +41,13 @@ class DevicesController(pydase.DataService):
     for integration with ICON scans.
     """
 
-    def __init__(
-        self, config: Config, engine: Engine, emit_queue: EmitQueue
-    ) -> None:
+    def __init__(self, config: Config, device_repo: DeviceRepository) -> None:
         super().__init__()
         self._config = config
-        self._emit_queue = emit_queue
         self._devices: dict[str, pydase.Client] = {}
         self.device_proxies: dict[str, ProxyClass] = {}
         """Live pydase proxies keyed by device name."""
-        self._device_repo = DeviceRepository(engine)
+        self._device_repo = device_repo
 
     def add_device(
         self,
@@ -81,7 +76,6 @@ class DevicesController(pydase.DataService):
             The `Device` SQLAlchemy model.
         """
         device = self._device_repo.add_device(
-            emit_queue=self._emit_queue,
             device=Device(
                 name=name,
                 url=url,
@@ -129,7 +123,6 @@ class DevicesController(pydase.DataService):
             The updated `Device` model.
         """
         device = self._device_repo.update_device(
-            emit_queue=self._emit_queue,
             name=name,
             url=url,
             status=DeviceStatus(status) if status is not None else None,
