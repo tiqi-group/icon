@@ -14,14 +14,14 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Self, TypedDict, cast
 
 import h5py  # type: ignore
 import numpy as np
 import numpy.typing as npt
+import pytz
 from sqlalchemy.exc import NoResultFound
 
-from icon.config.config import get_config, get_config_path
 from icon.server.data_access.experiment_data import (
     DatabaseValueType,
     ExperimentData,
@@ -45,6 +45,10 @@ from icon.server.data_access.repositories.job_run_repository import (
     scheduled_time_to_utc,
 )
 from icon.server.web_server.socketio_emit_queue import emit_queue
+
+if TYPE_CHECKING:
+    from icon.config.config import Config
+
 
 logger = logging.getLogger(__name__)
 
@@ -110,13 +114,16 @@ class FlatResultLayoutError(RuntimeError):
 class ResultPaths:
     """Paths of the experiment data result files, rooted in the configured directory.
 
-    The results directory and the config file location are read from the config
-    exactly once, on construction; all methods work on the values stored then.
+    The results directory, the config file location and the time zone are read
+    from the config exactly once, on construction; all methods work on the
+    values stored then.
     """
 
-    def __init__(self) -> None:
-        self.results_dir = Path(get_config().data.results_dir).expanduser()
-        self._config_path = get_config_path()
+    def __init__(self, config: "Config") -> None:
+        cfg = config.get()
+        self.results_dir = Path(cfg.data.results_dir).expanduser()
+        self._config_path = config.path
+        self._timezone = pytz.timezone(cfg.date.timezone)
 
     def require(self) -> Path:
         """Return the results directory, which must exist.
@@ -175,9 +182,14 @@ class ResultPaths:
             logger.warning("%s", exc)
             return
         try:
-            require_day_folder_layout(results_dir)
+            require_day_folder_layout(results_dir, self._timezone)
         except FlatResultLayoutError as exc:
-            logger.error("%s", exc)  # noqa: TRY400
+            logger.error(  # noqa: TRY400
+                "%s Move them into day folders and rename them with: "
+                "icon-migrate-results-dir --config %s",
+                exc,
+                shlex.quote(str(self._config_path)),
+            )
             raise SystemExit(1) from None
 
     def by_job_id(self, job_id: int) -> Path:
@@ -191,7 +203,9 @@ class ResultPaths:
             `result_path`).
         """
         return self._path_for(
-            JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id)
+            JobRunRepository.get_scheduled_run_by_job_id(
+                job_id=job_id, timezone=self._timezone
+            )
         )
 
     def recent_paths(self) -> list[Path]:
@@ -199,7 +213,7 @@ class ResultPaths:
         return [
             self._path_for(run)
             for run in JobRunRepository.get_recent_scheduled_runs(
-                limit=MOST_RECENT_JOB_RUNS
+                limit=MOST_RECENT_JOB_RUNS, timezone=self._timezone
             )
         ]
 
@@ -267,7 +281,9 @@ def _flat_result_filename(scheduled_time: datetime) -> str:
     return f"{scheduled_time}.h5"
 
 
-def find_flat_result_files(results_dir: Path) -> list[tuple[Path, datetime]]:
+def find_flat_result_files(
+    results_dir: Path, timezone: pytz.BaseTzInfo
+) -> list[tuple[Path, datetime]]:
     """Return the result files that sit directly in `results_dir`.
 
     This flat layout predates day folders, and ICON no longer reads it. Only
@@ -278,7 +294,7 @@ def find_flat_result_files(results_dir: Path) -> list[tuple[Path, datetime]]:
         `(path, scheduled_time)` pairs sorted by path, with the scheduled time
         the file is named after converted to UTC. Like the scheduled times in
         the job database these names were taken from, a name without a UTC
-        offset is the time in the configured time zone.
+        offset is the time in `timezone`.
     """
     flat = []
     for path in results_dir.iterdir():
@@ -287,24 +303,26 @@ def find_flat_result_files(results_dir: Path) -> list[tuple[Path, datetime]]:
         except ValueError:
             continue
         if _flat_result_filename(scheduled_time) == path.name and path.is_file():
-            flat.append((path, scheduled_time_to_utc(scheduled_time)))
+            flat.append((path, scheduled_time_to_utc(scheduled_time, timezone)))
     return sorted(flat)
 
 
-def require_day_folder_layout(results_dir: Path) -> None:
+def require_day_folder_layout(results_dir: Path, timezone: pytz.BaseTzInfo) -> None:
     """Check that no result file in `results_dir` uses the flat layout.
+
+    Args:
+        results_dir: Directory to check.
+        timezone: Time zone the flat result file names were created in.
 
     Raises:
         FlatResultLayoutError: Some result files sit directly in `results_dir`,
             so ICON would not find them.
     """
-    if flat := find_flat_result_files(results_dir):
+    if flat := find_flat_result_files(results_dir, timezone):
         raise FlatResultLayoutError(
             f"{len(flat)} result file(s) sit directly in "
             f"{str(results_dir.absolute())!r}, where ICON no longer looks for "
-            "them. Move them into day folders and rename them with: "
-            "icon-migrate-results-dir "
-            f"--config {shlex.quote(str(get_config_path()))}"
+            "them."
         )
 
 
@@ -561,8 +579,16 @@ class ExperimentDataRepository:
     Initialization is required before any read/write operation is triggered.
     """
 
-    @staticmethod
-    def initialize_for_job_id(*, job_id: int) -> None:
+    def __init__(self, paths: ResultPaths, timeout: float) -> None:
+        self._paths = paths
+        self.timeout = timeout
+
+    @classmethod
+    def from_config(cls, config: "Config") -> Self:
+        cfg = config.get()
+        return cls(ResultPaths(config), timeout=cfg.data.h5_open_timeout_seconds)
+
+    def initialize_for_job_id(self, *, job_id: int) -> None:
         """Create the file in the day folder of the job's scheduled time.
 
         Args:
@@ -572,10 +598,8 @@ class ExperimentDataRepository:
             ResultsDirectoryNotFoundError: The configured results directory does
                 not exist.
         """
-        h5_path = result_path(
-            ResultPaths().require(),
-            JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id),
-        )
+        self._paths.require()
+        h5_path = self._paths.by_job_id(job_id)
         h5_path.parent.mkdir(exist_ok=True)
         with h5_open(
             h5_path,
@@ -583,11 +607,12 @@ class ExperimentDataRepository:
             fs_strategy="page",
             fs_persist=True,
             fs_page_size=65536,
+            timeout=self.timeout,
         ):
             pass
 
-    @staticmethod
     def update_metadata_by_job_id(
+        self,
         *,
         job_id: int,
         number_of_shots: int,
@@ -610,10 +635,12 @@ class ExperimentDataRepository:
             local_parameter_timestamp: Optional timestamp for local parameters.
             parameters: Scan parameters.
         """
-        h5_path = ResultPaths().by_job_id(job_id)
+        h5_path = self._paths.by_job_id(job_id)
         job = JobRepository.get_job_by_id(job_id=job_id, load_experiment_source=True)
 
-        with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+        with h5_open(
+            h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
+        ) as h5file:
             prepare_readout_metadata(
                 h5file,
                 job_id=job_id,
@@ -647,8 +674,8 @@ class ExperimentDataRepository:
             }
         )
 
-    @staticmethod
     def write_experiment_data_by_job_id(
+        self,
         *,
         job_id: int,
         data_point: ExperimentDataPoint,
@@ -663,9 +690,11 @@ class ExperimentDataRepository:
             job_id: Job identifier.
             data_point: Data point payload to append.
         """
-        h5_path = ResultPaths().by_job_id(job_id)
+        h5_path = self._paths.by_job_id(job_id)
 
-        with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+        with h5_open(
+            h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
+        ) as h5file:
             write_experiment_data_point(h5file, data_point)
         logger.debug("Appended data to %s", h5_path)
 
@@ -679,8 +708,8 @@ class ExperimentDataRepository:
             }
         )
 
-    @staticmethod
     def write_parameter_update_by_job_id(
+        self,
         *,
         job_id: int,
         timestamp: str,
@@ -695,9 +724,11 @@ class ExperimentDataRepository:
             timestamp: ISO timestamp string.
             parameter_values: Mapping of parameter id to value.
         """
-        h5_path = ResultPaths().by_job_id(job_id)
+        h5_path = self._paths.by_job_id(job_id)
         parameter_updates = {}
-        with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+        with h5_open(
+            h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
+        ) as h5file:
             parameters_group = h5file.require_group("parameters")
 
             for param_id, value in parameter_values.items():
@@ -742,8 +773,8 @@ class ExperimentDataRepository:
             }
         )
 
-    @staticmethod
     def get_experiment_data_by_job_id(
+        self,
         *,
         job_id: int,
         max_transfer_bytes: int = DEFAULT_MAX_TRANSFER_BYTES,
@@ -772,13 +803,13 @@ class ExperimentDataRepository:
         Returns:
             Experiment data payload suitable for the API.
         """
-        h5_path = ResultPaths().by_job_id(job_id)
+        h5_path = self._paths.by_job_id(job_id)
 
         if not Path(h5_path).exists():
             logger.warning("The file %s does not exist.", h5_path)
             return ExperimentData()
 
-        with h5_open(h5_path, HDF5FileMode.READ_ONLY) as h5file:
+        with h5_open(h5_path, HDF5FileMode.READ_ONLY, timeout=self.timeout) as h5file:
             return load_experiment_data(
                 h5file,
                 max_transfer_bytes,
@@ -786,8 +817,8 @@ class ExperimentDataRepository:
                 include_all_shots=include_all_shots,
             )
 
-    @staticmethod
     def get_hardware_instructions(
+        self,
         *,
         device_id: str,
         job_id: int | None = None,
@@ -810,17 +841,17 @@ class ExperimentDataRepository:
         """
         if job_id is not None:
             try:
-                paths = [ResultPaths().by_job_id(job_id)]
+                paths = [self._paths.by_job_id(job_id)]
             except NoResultFound:
                 return None
         else:
-            paths = ResultPaths().recent_paths()
+            paths = self._paths.recent_paths()
 
         for path in paths:
             if not path.is_file():
                 continue
             instructions = _read_hardware_instructions(
-                path, device_id=device_id, index=index
+                path, device_id=device_id, index=index, timeout=self.timeout
             )
             if instructions is not None:
                 return instructions
@@ -828,7 +859,7 @@ class ExperimentDataRepository:
 
 
 def _read_hardware_instructions(
-    path: Path, *, device_id: str, index: int | None
+    path: Path, *, device_id: str, index: int | None, timeout: float
 ) -> str | None:
     """Read the instructions entry active at *index* (last entry if None).
 
@@ -836,7 +867,7 @@ def _read_hardware_instructions(
     each and a scan stores one per change, so reading the whole dataset to
     return a single sequence would transfer megabytes.
     """
-    with h5_open(path, HDF5FileMode.READ_ONLY) as h5file:
+    with h5_open(path, HDF5FileMode.READ_ONLY, timeout=timeout) as h5file:
         dataset = h5file.get("hardware_instructions", {}).get(device_id)
         if not isinstance(dataset, h5py.Dataset) or dataset.shape[0] == 0:
             return None
@@ -1330,7 +1361,7 @@ def _h5_open_once(path: Path, mode: HDF5FileMode, **kwargs: Any) -> h5py.File:
 
 @contextmanager
 def h5_open(
-    path: Path, mode: HDF5FileMode, *, timeout: float | None = None, **kwargs: Any
+    path: Path, mode: HDF5FileMode, *, timeout: float, **kwargs: Any
 ) -> Generator[h5py.File]:
     """Open an HDF5 file under a process-wide per-file lock.
 
@@ -1343,8 +1374,7 @@ def h5_open(
         path: Path of the HDF5 file.
         mode: Mode passed to `h5py.File`.
         timeout: Seconds to wait in total, for the in-process lock and the file
-            lock together. Defaults to `data.h5_open_timeout_seconds` from the
-            configuration.
+            lock together.
         kwargs: Additional arguments passed to `h5py.File`.
 
     Yields:
@@ -1354,8 +1384,6 @@ def h5_open(
         TimeoutError: The file could not be opened within `timeout` due to locking.
         OSError: The file could not be opened for any other reason.
     """
-    if timeout is None:
-        timeout = get_config().data.h5_open_timeout_seconds
     deadline = time.monotonic() + timeout
 
     with (
@@ -1392,19 +1420,23 @@ def _read_fits_from_hdf5(
 
 def write_fit_result_by_job_id(
     *,
+    paths: ResultPaths,
     job_id: int,
     fit_results: list[tuple[str, FitResult]],
+    timeout: float,
 ) -> None:
     """Write a fit result into the HDF5 file for a job.
 
     Creates or overwrites the ``fits/<result_channel>`` group.
 
     Args:
+        paths: Result paths of the job's result files.
         job_id: Job identifier.
         fit_results: The fit result to persist (device_id, FitResult tuples).
+        timeout: Seconds to wait for a lock on hdf5 files.
     """
-    h5_path = ResultPaths().by_job_id(job_id)
-    with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+    h5_path = paths.by_job_id(job_id)
+    with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=timeout) as h5file:
         for device_id, fit_result in fit_results:
             fits_group = h5file.require_group("fits").require_group(device_id)
             channel = fit_result.result_channel
@@ -1414,35 +1446,46 @@ def write_fit_result_by_job_id(
             grp.attrs["fit_result"] = json.dumps(asdict(fit_result))
 
 
-def get_fit_results_by_job_id(*, job_id: int) -> dict[str, dict[str, FitResult]]:
+def get_fit_results_by_job_id(
+    *, paths: ResultPaths, job_id: int, timeout: float
+) -> dict[str, dict[str, FitResult]]:
     """Read all fit results for a job from its HDF5 file.
 
     Args:
+        paths: Result paths of the job's result files.
         job_id: Job identifier.
+        timeout: Seconds to wait for a lock on hdf5 files.
 
     Returns:
         Dict mapping result channel names to their fit result dicts.
     """
-    h5_path = ResultPaths().by_job_id(job_id)
+    h5_path = paths.by_job_id(job_id)
     if not h5_path.exists():
         return {}
 
-    with h5_open(h5_path, HDF5FileMode.READ_ONLY) as h5file:
+    with h5_open(h5_path, HDF5FileMode.READ_ONLY, timeout=timeout) as h5file:
         return _read_fits_from_hdf5(h5file)
 
 
 def delete_fit_result_by_job_id(
-    *, job_id: int, result_channel: str, device_id: str
+    *,
+    paths: ResultPaths,
+    job_id: int,
+    result_channel: str,
+    device_id: str,
+    timeout: float,
 ) -> None:
     """Delete a fit result for a specific channel from the HDF5 file.
 
     Args:
+        paths: Result paths of the job's result files.
         job_id: Job identifier.
         result_channel: Name of the result channel whose fit to delete.
         device_id: ID of the device for which to delete the fits
+        timeout: Seconds to wait for a lock on hdf5 files.
     """
-    h5_path = ResultPaths().by_job_id(job_id)
-    with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+    h5_path = paths.by_job_id(job_id)
+    with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=timeout) as h5file:
         fits = h5file.get("fits", {}).get(device_id)
         if fits is not None and result_channel in fits:
             del fits[result_channel]

@@ -1,7 +1,9 @@
+import datetime
 import enum
 import logging
 from collections.abc import Sequence
 
+import pytz
 import sqlalchemy.exc
 import sqlalchemy.orm.session
 from sqlalchemy import select, update
@@ -27,16 +29,18 @@ class DeviceRepository:
     """
 
     @staticmethod
-    def add_device(*, device: Device) -> Device:
+    def add_device(*, device: Device, timezone: pytz.BaseTzInfo) -> Device:
         """Insert a new device into the database.
 
         Args:
             device: Device instance to persist.
+            timezone: Timezone used for timestamps in the database.
 
         Returns:
             The persisted device with database-generated fields (e.g., `id`) populated.
         """
         with sqlalchemy.orm.session.Session(engine) as session:
+            device.created = datetime.datetime.now(timezone)
             session.add(device)
             session.commit()
             session.refresh(device)
@@ -46,7 +50,7 @@ class DeviceRepository:
             {
                 "event": "device.new",
                 "data": {
-                    "device": SQLAlchemyDictEncoder.encode(obj=device),
+                    "device": SQLAlchemyDictEncoder(timezone).encode(obj=device),
                 },
             }
         )

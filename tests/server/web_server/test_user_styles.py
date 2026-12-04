@@ -5,14 +5,15 @@ from pathlib import Path
 import aiohttp.web
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
+from icon.config.config import Config
 from icon.server.web_server import user_styles
 from icon.server.web_server.user_styles import (
     _style_file_response,
     user_styles_middleware,
 )
+from tests.mock_config import mock_config
 
 Client = TestClient[aiohttp.web.Request, aiohttp.web.Application]
 
@@ -37,18 +38,16 @@ def included_dir(
 
 
 @pytest.fixture
-def config_dir(
+def config(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     included_dir: Path,  # noqa: ARG001
-) -> Path:
-    monkeypatch.setenv("ICON_CONFIG", str(tmp_path / "config.yaml"))
-    return tmp_path
+) -> Config:
+    return mock_config(path=tmp_path / "config.yaml")
 
 
 @pytest_asyncio.fixture(loop_scope="function")
-async def client(config_dir: Path) -> AsyncGenerator[Client, None]:  # noqa: ARG001
-    app = aiohttp.web.Application(middlewares=[user_styles_middleware])
+async def client(config: Config) -> AsyncGenerator[Client, None]:
+    app = aiohttp.web.Application(middlewares=[user_styles_middleware(config)])
     app.router.add_get(r"/{tail:.*}", _catch_all)
     async with TestClient(TestServer(app)) as test_client:
         yield test_client
@@ -64,13 +63,13 @@ async def test_lists_no_styles_without_styles_dir(client: Client) -> None:
 
 @pytest.mark.asyncio
 async def test_lists_directories_with_entry_point(
-    client: Client, config_dir: Path
+    client: Client, config: Config
 ) -> None:
     for name in ("compact", "an operator style"):
-        (config_dir / "styles" / name).mkdir(parents=True)
-        (config_dir / "styles" / name / "index.css").touch()
-    (config_dir / "styles" / "no-entry-point").mkdir()
-    (config_dir / "styles" / "loose.css").touch()
+        (config.path.parent / "styles" / name).mkdir(parents=True)
+        (config.path.parent / "styles" / name / "index.css").touch()
+    (config.path.parent / "styles" / "no-entry-point").mkdir()
+    (config.path.parent / "styles" / "loose.css").touch()
 
     response = await client.get("/styles/")
 
@@ -79,10 +78,10 @@ async def test_lists_directories_with_entry_point(
 
 @pytest.mark.asyncio
 async def test_lists_included_and_user_styles(
-    client: Client, config_dir: Path, included_dir: Path
+    client: Client, config: Config, included_dir: Path
 ) -> None:
     _add_style(included_dir, "Compact Light")
-    _add_style(config_dir / "styles", "mine")
+    _add_style(config.path.parent / "styles", "mine")
 
     response = await client.get("/styles/")
 
@@ -91,11 +90,11 @@ async def test_lists_included_and_user_styles(
 
 @pytest.mark.asyncio
 async def test_user_style_replaces_included_style(
-    client: Client, config_dir: Path, included_dir: Path
+    client: Client, config: Config, included_dir: Path
 ) -> None:
     _add_style(included_dir, "Compact Light", "included")
     (included_dir / "Compact Light" / "base.css").write_text("included base")
-    _add_style(config_dir / "styles", "Compact Light", "user")
+    _add_style(config.path.parent / "styles", "Compact Light", "user")
 
     listing = await client.get("/styles/")
     index = await client.get("/styles/Compact%20Light/index.css")
@@ -117,14 +116,12 @@ async def test_serves_included_style(client: Client, included_dir: Path) -> None
 
 @pytest.mark.asyncio
 async def test_uses_configured_styles_dir(
-    client: Client, config_dir: Path, tmp_path_factory: pytest.TempPathFactory
+    client: Client, config: Config, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     configured = tmp_path_factory.mktemp("configured")
     _add_style(configured, "mine", "configured")
-    _add_style(config_dir / "styles", "ignored")
-    (config_dir / "config.yaml").write_text(
-        yaml.dump({"version": 3, "server": {"styles_dir": str(configured)}})
-    )
+    _add_style(config.path.parent / "styles", "ignored")
+    config.get().server.styles_dir = str(configured)
 
     listing = await client.get("/styles/")
     index = await client.get("/styles/mine/index.css")
@@ -138,8 +135,8 @@ def test_compact_light_is_included() -> None:
 
 
 @pytest.mark.asyncio
-async def test_serves_style_files(client: Client, config_dir: Path) -> None:
-    style = config_dir / "styles" / "an operator style"
+async def test_serves_style_files(client: Client, config: Config) -> None:
+    style = config.path.parent / "styles" / "an operator style"
     (style / "parts").mkdir(parents=True)
     (style / "index.css").write_text('@import "./parts/base.css";')
     (style / "parts" / "base.css").write_text("body { color: red; }")
@@ -162,13 +159,13 @@ async def test_missing_file_is_not_found(client: Client) -> None:
 
 @pytest.mark.asyncio
 async def test_serves_symlinked_style(
-    client: Client, config_dir: Path, tmp_path_factory: pytest.TempPathFactory
+    client: Client, config: Config, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     shared = tmp_path_factory.mktemp("shared") / "compact"
     shared.mkdir()
     (shared / "index.css").write_text("body { color: red; }")
-    (config_dir / "styles").mkdir()
-    (config_dir / "styles" / "compact").symlink_to(shared)
+    (config.path.parent / "styles").mkdir()
+    (config.path.parent / "styles" / "compact").symlink_to(shared)
 
     listing = await client.get("/styles/")
     index = await client.get("/styles/compact/index.css")
@@ -178,20 +175,17 @@ async def test_serves_symlinked_style(
 
 
 @pytest.mark.parametrize("path", ["../config.yaml", "compact/../../config.yaml"])
-def test_does_not_serve_files_outside_styles_dir(config_dir: Path, path: str) -> None:
-    (config_dir / "styles" / "compact").mkdir(parents=True)
-    (config_dir / "config.yaml").write_text("secret")
+def test_does_not_serve_files_outside_styles_dir(config: Config, path: str) -> None:
+    (config.path.parent / "styles" / "compact").mkdir(parents=True)
 
     # HTTP clients normalise "..", so the guard is checked on the handler itself
-    response = _style_file_response(path)
+    response = _style_file_response(config, path)
 
     assert response.status == HTTPStatus.NOT_FOUND
 
 
-def test_does_not_serve_absolute_paths(config_dir: Path) -> None:
-    (config_dir / "config.yaml").write_text("secret")
-
-    response = _style_file_response(str(config_dir / "config.yaml"))
+def test_does_not_serve_absolute_paths(config: Config) -> None:
+    response = _style_file_response(config, str(config.path))
 
     assert response.status == HTTPStatus.NOT_FOUND
 

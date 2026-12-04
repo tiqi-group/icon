@@ -2,9 +2,9 @@ import pathlib
 
 import sqlalchemy
 
-from icon.config.config import get_config
+from icon.config.config import Config
 
-sqlite_file = get_config().databases.sqlite.file
+sqlite_file = Config().get().databases.sqlite.file
 
 sqlite_file_path = pathlib.Path(sqlite_file)
 if not sqlite_file_path.parent.exists():

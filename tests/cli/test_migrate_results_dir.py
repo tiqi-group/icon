@@ -1,22 +1,21 @@
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+import pytz
 from click.testing import CliRunner
 from sqlalchemy.exc import OperationalError
 
 from icon.cli import migrate_results_dir
 from icon.cli.migrate_results_dir import cli
-from icon.config import latest
-from icon.server.data_access.repositories import (
-    experiment_data_repository,
-    job_run_repository,
-)
+from icon.server.data_access.repositories import experiment_data_repository
 from icon.server.data_access.repositories.job_run_repository import (
     JobRunRepository,
     ScheduledRun,
 )
+from tests.mock_config import mock_config
+
+ZURICH = pytz.timezone("Europe/Zurich")
 
 RUNS = [
     # In UTC, like the scheduled times JobRunRepository returns.
@@ -35,23 +34,15 @@ FLAT_FILES = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _zurich_time_zone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read naive scheduled times as Europe/Zurich, whatever the local config says."""
-    config = SimpleNamespace(date=latest.DateConfig(timezone="Europe/Zurich"))
-    monkeypatch.setattr(job_run_repository, "get_config", lambda: config)
-
-
 @pytest.fixture
 def results_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Return a results directory in the flat layout, next to unrelated files."""
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(tmp_path)),
-        databases=latest.DatabaseConfig(),
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
-    monkeypatch.setattr(migrate_results_dir, "get_config", lambda: config)
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda: RUNS)
+    config = mock_config()
+    config.get().data.results_dir = str(tmp_path)
+    config.get().date.timezone = "Europe/Zurich"
+    config.get().databases.sqlite.file = str(tmp_path / "jobs.db")
+    monkeypatch.setattr(migrate_results_dir, "Config", lambda _path=None: config)
+    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda _timezone: RUNS)
     for name in FLAT_FILES:
         (tmp_path / name).write_text(name)
     (tmp_path / "analysis.h5").touch()
@@ -70,13 +61,15 @@ def test_moves_and_renames_flat_result_files(results_dir: Path) -> None:
         assert (results_dir / destination).read_text() == name
     assert (results_dir / "2026-03-24" / "20260324T080000.000000Z_Rabi.h5").is_file()
     assert (results_dir / "analysis.h5").is_file()
-    experiment_data_repository.require_day_folder_layout(results_dir)
+    experiment_data_repository.require_day_folder_layout(results_dir, ZURICH)
 
 
 def test_file_without_run_keeps_only_the_time(
     results_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda: RUNS[:1])
+    monkeypatch.setattr(
+        JobRunRepository, "get_scheduled_runs", lambda _timezone: RUNS[:1]
+    )
 
     result = CliRunner().invoke(cli, ["--yes"])
 
@@ -88,7 +81,7 @@ def test_no_file_with_a_run_aborts(
     results_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Most likely the config points at another ICON instance's database.
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", list)
+    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda _timezone: [])
 
     result = CliRunner().invoke(cli, ["--yes"])
 
@@ -100,7 +93,7 @@ def test_no_file_with_a_run_aborts(
 def test_unreadable_database_aborts(
     results_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def get_scheduled_runs() -> list[ScheduledRun]:
+    def get_scheduled_runs(_timezone: pytz.BaseTzInfo) -> list[ScheduledRun]:
         raise OperationalError("SELECT", {}, Exception("no such table: job_runs"))
 
     monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", get_scheduled_runs)
@@ -143,8 +136,10 @@ def test_existing_destination_is_not_overwritten(results_dir: Path) -> None:
 
 
 def test_nothing_to_migrate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    config = mock_config()
+    config.get().data.results_dir = str(tmp_path)
+    config.get().databases.sqlite.file = str(tmp_path / "jobs.db")
+    monkeypatch.setattr(migrate_results_dir, "Config", lambda _path=None: config)
 
     assert CliRunner().invoke(cli, ["--yes"]).exit_code == 0
 
@@ -152,9 +147,9 @@ def test_nothing_to_migrate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def test_missing_results_dir_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(tmp_path / "missing"))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    config = mock_config()
+    config.get().data.results_dir = str(tmp_path / "missing")
+    config.get().databases.sqlite.file = str(tmp_path / "jobs.db")
+    monkeypatch.setattr(migrate_results_dir, "Config", lambda _path=None: config)
 
     assert CliRunner().invoke(cli, ["--yes"]).exit_code == 1

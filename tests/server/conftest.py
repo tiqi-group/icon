@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 from unittest.mock import MagicMock
 
@@ -24,6 +25,8 @@ from icon.server.data_access.repositories import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 
 _REPOSITORY_MODULES = (
@@ -36,10 +39,10 @@ _REPOSITORY_MODULES = (
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> sqlalchemy.engine.Engine:
+def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlalchemy.engine.Engine]:
     """A throwaway in-memory SQLite database wired into the repository modules.
 
-    Returns:
+    Yields:
         The engine, for seeding rows and asserting on stored state.
     """
     engine = sqlalchemy.create_engine(
@@ -52,7 +55,10 @@ def database(monkeypatch: pytest.MonkeyPatch) -> sqlalchemy.engine.Engine:
         monkeypatch.setattr(module, "engine", engine)
         # Not every repository emits events.
         monkeypatch.setattr(module, "emit_queue", MagicMock(), raising=False)
-    return engine
+    try:
+        yield engine
+    finally:
+        engine.dispose()
 
 
 class SeedJob(Protocol):
@@ -71,7 +77,11 @@ def seed_job(database: sqlalchemy.engine.Engine) -> SeedJob:
             session.add(source)
             session.flush()
 
-            job = Job(experiment_source_id=source.id, status=job_status)
+            job = Job(
+                experiment_source_id=source.id,
+                status=job_status,
+                created=datetime.now(UTC),
+            )
             session.add(job)
             session.flush()
 

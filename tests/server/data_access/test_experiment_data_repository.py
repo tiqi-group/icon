@@ -3,7 +3,6 @@ import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -13,7 +12,7 @@ import pytest
 import pytz
 from sqlalchemy.exc import NoResultFound
 
-from icon.config import latest
+from icon.config.latest import ServiceConfig
 from icon.server.data_access.experiment_data import (
     ExperimentData,
     ExperimentDataPoint,
@@ -27,21 +26,26 @@ from icon.server.data_access.experiment_data import (
     Readouts,
     ReadoutSequences,
 )
-from icon.server.data_access.repositories import (
-    experiment_data_repository,
-    job_run_repository,
-)
+from icon.server.data_access.repositories import experiment_data_repository
 from icon.server.data_access.repositories.experiment_data_repository import (
     ExperimentDataRepository as Repo,
 )
+from icon.server.data_access.repositories.experiment_data_repository import (
+    ResultPaths,
+)
 from icon.server.data_access.repositories.job_run_repository import ScheduledRun
+from tests.mock_config import MockConfig, mock_config
+
+ZURICH = pytz.timezone("Europe/Zurich")
+"""Time zone the tests' scheduled times and flat file names are created in."""
 
 
-@pytest.fixture(autouse=True)
-def _zurich_time_zone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read naive scheduled times as Europe/Zurich, whatever the local config says."""
-    config = SimpleNamespace(date=latest.DateConfig(timezone="Europe/Zurich"))
-    monkeypatch.setattr(job_run_repository, "get_config", lambda: config)
+def _result_paths(results_dir: Path) -> ResultPaths:
+    """Return the result paths of `results_dir`, reading times as Europe/Zurich."""
+    config = mock_config()
+    config.get().data.results_dir = str(results_dir)
+    config.get().date.timezone = "Europe/Zurich"
+    return ResultPaths(config)
 
 
 DATA_POINTS = [
@@ -441,9 +445,9 @@ def test_failed_data_point_only_stores_hardware_instructions_and_error() -> None
 def test_failed_data_point_emits_no_event(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(tmp_path), timeout=10)
     _fake_job_runs(monkeypatch, [1])
+
     emit_queue = MagicMock()
     monkeypatch.setattr(experiment_data_repository, "emit_queue", emit_queue)
     h5_path = _result_file(tmp_path, 1)
@@ -451,10 +455,10 @@ def test_failed_data_point_emits_no_event(
     with h5py.File(h5_path, "w") as h5file:
         _prepare_metadata(h5file)
 
-    Repo.write_experiment_data_by_job_id(job_id=1, data_point=FAILED_DATA_POINT)
+    repo.write_experiment_data_by_job_id(job_id=1, data_point=FAILED_DATA_POINT)
     emit_queue.put.assert_not_called()
 
-    Repo.write_experiment_data_by_job_id(job_id=1, data_point=DATA_POINTS[0])
+    repo.write_experiment_data_by_job_id(job_id=1, data_point=DATA_POINTS[0])
     emit_queue.put.assert_called_once()
 
 
@@ -497,7 +501,11 @@ def _result_file(results_dir: Path, job_id: int) -> Path:
 def _fake_job_runs(monkeypatch: pytest.MonkeyPatch, recent_job_ids: list[int]) -> None:
     """Stub the run table lookups; `recent_job_ids` lists the newest runs first."""
 
-    def get_scheduled_run_by_job_id(*, job_id: int) -> ScheduledRun:
+    def get_scheduled_run_by_job_id(
+        *,
+        job_id: int,
+        timezone: pytz.BaseTzInfo,  # noqa: ARG001
+    ) -> ScheduledRun:
         if job_id == UNKNOWN_JOB_ID:
             raise NoResultFound
         return _scheduled_run(job_id)
@@ -510,7 +518,9 @@ def _fake_job_runs(monkeypatch: pytest.MonkeyPatch, recent_job_ids: list[int]) -
     monkeypatch.setattr(
         experiment_data_repository.JobRunRepository,
         "get_recent_scheduled_runs",
-        lambda *, limit: [_scheduled_run(i) for i in recent_job_ids[:limit]],
+        lambda *, limit, timezone: [  # noqa: ARG005
+            _scheduled_run(i) for i in recent_job_ids[:limit]
+        ],
     )
 
 
@@ -555,8 +565,7 @@ def test_result_path_rejects_naive_time() -> None:
 def test_get_hardware_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(tmp_path), timeout=10)
 
     # Two jobs; instructions are stored deduplicated: the entry index marks the
     # data point at which the instructions changed.
@@ -569,48 +578,41 @@ def test_get_hardware_instructions(
     _fake_job_runs(monkeypatch, [3, 2, 1, 0])
 
     # latest: newest file that has instructions
-    assert Repo.get_hardware_instructions(device_id="RFSoC") == "seq-2a"
+    assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-2a"
     # job scope: last entry of that job
-    assert Repo.get_hardware_instructions(device_id="RFSoC", job_id=1) == "seq-1b"
+    assert repo.get_hardware_instructions(device_id="RFSoC", job_id=1) == "seq-1b"
     # data point scope: entry active at the given index
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=0) == "seq-1a"
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=0) == "seq-1a"
     )
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=4) == "seq-1a"
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=4) == "seq-1a"
     )
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=5) == "seq-1b"
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=5) == "seq-1b"
     )
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=99)
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=1, index=99)
         == "seq-1b"
     )
     # data points before the first stored entry have no instructions
-    assert Repo.get_hardware_instructions(device_id="RFSoC", job_id=0, index=1) is None
+    assert repo.get_hardware_instructions(device_id="RFSoC", job_id=0, index=1) is None
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=0, index=2) == "seq-0a"
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=0, index=2) == "seq-0a"
     )
     # unknown job, missing file, and empty directory behave gracefully
     assert (
-        Repo.get_hardware_instructions(device_id="RFSoC", job_id=UNKNOWN_JOB_ID) is None
+        repo.get_hardware_instructions(device_id="RFSoC", job_id=UNKNOWN_JOB_ID) is None
     )
-    assert Repo.get_hardware_instructions(device_id="RFSoC", job_id=39) is None
-    monkeypatch.setattr(
-        experiment_data_repository,
-        "get_config",
-        lambda: SimpleNamespace(
-            data=latest.DataConfiguration(results_dir=str(tmp_path / "x"))
-        ),
-    )
-    assert Repo.get_hardware_instructions(device_id="RFSoC") is None
+    assert repo.get_hardware_instructions(device_id="RFSoC", job_id=39) is None
+    repo = Repo(_result_paths(tmp_path / "x"), timeout=10)
+    assert repo.get_hardware_instructions(device_id="RFSoC") is None
 
 
 def test_get_hardware_instructions_only_searches_recent_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(tmp_path), timeout=10)
 
     limit = experiment_data_repository.MOST_RECENT_JOB_RUNS
     # Only the oldest run has instructions, and it is pushed out of the window
@@ -621,100 +623,84 @@ def test_get_hardware_instructions_only_searches_recent_runs(
     newest_first = list(range(limit, -1, -1))
     _fake_job_runs(monkeypatch, newest_first)
 
-    assert Repo.get_hardware_instructions(device_id="RFSoC") is None
+    assert repo.get_hardware_instructions(device_id="RFSoC") is None
 
     # Within the window it is found again.
     _fake_job_runs(monkeypatch, newest_first[1:])
-    assert Repo.get_hardware_instructions(device_id="RFSoC") == "seq-old"
+    assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-old"
 
 
 def test_get_hardware_instructions_skips_runs_without_a_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(tmp_path), timeout=10)
 
     # The newest run's file was archived or never written; the search continues.
     _write_instruction_file(_result_file(tmp_path, 1), [(0, "seq-1a")])
     _fake_job_runs(monkeypatch, [2, 1])
 
-    assert Repo.get_hardware_instructions(device_id="RFSoC") == "seq-1a"
+    assert repo.get_hardware_instructions(device_id="RFSoC") == "seq-1a"
 
 
 def test_initialize_for_job_id_creates_file_in_day_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(tmp_path), timeout=10)
     _fake_job_runs(monkeypatch, [])
 
-    Repo.initialize_for_job_id(job_id=1)
-    Repo.initialize_for_job_id(job_id=2)
+    repo.initialize_for_job_id(job_id=1)
+    repo.initialize_for_job_id(job_id=2)
 
     first = tmp_path / "2026-03-24" / "20260324T235900.000000Z_Ramsey_fine.h5"
     second = tmp_path / "2026-03-25" / "20260325T000000.000000Z_Ramsey_fine.h5"
     assert first.is_file()
     assert second.is_file()
-    paths = experiment_data_repository.ResultPaths()
+    paths = _result_paths(tmp_path)
     assert paths.by_job_id(1) == first
     assert paths.by_job_id(2) == second
 
 
-def test_require_day_folder_layout_rejects_flat_result_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+def test_require_day_folder_layout_rejects_flat_result_files(tmp_path: Path) -> None:
     _result_file(tmp_path, 1).parent.mkdir()
     _result_file(tmp_path, 1).touch()
     # Not named like a result file, so not ICON's to move.
     (tmp_path / "analysis.h5").touch()
     (tmp_path / "2026-03-24T23:59:00.h5").touch()
 
-    experiment_data_repository.require_day_folder_layout(tmp_path)
+    experiment_data_repository.require_day_folder_layout(tmp_path, ZURICH)
 
     # Written before day folders were introduced, named in Zurich time (UTC+1).
     flat_file = tmp_path / "2026-03-25 01:00:00.h5"
     flat_file.touch()
 
-    assert experiment_data_repository.find_flat_result_files(tmp_path) == [
+    assert experiment_data_repository.find_flat_result_files(tmp_path, ZURICH) == [
         (flat_file, _scheduled_time(2))
     ]
     with pytest.raises(
         experiment_data_repository.FlatResultLayoutError,
         match=re.escape(f"1 result file(s) sit directly in {str(tmp_path)!r}"),
     ):
-        experiment_data_repository.require_day_folder_layout(tmp_path)
+        experiment_data_repository.require_day_folder_layout(tmp_path, ZURICH)
 
 
 def test_initialize_for_job_id_requires_existing_results_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     results_dir = tmp_path / "missing"
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    repo = Repo(_result_paths(results_dir), timeout=10)
     _fake_job_runs(monkeypatch, [])
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"Results directory {str(results_dir)!r} does not exist"),
     ):
-        Repo.initialize_for_job_id(job_id=1)
+        repo.initialize_for_job_id(job_id=1)
     assert not results_dir.exists()
 
 
-def test_ensure_results_dir_creates_missing_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ensure_results_dir_creates_missing_directory(tmp_path: Path) -> None:
     results_dir = tmp_path / "results"
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
-
-    paths = experiment_data_repository.ResultPaths()
+    paths = _result_paths(results_dir)
     assert paths.ensure() == results_dir
     assert results_dir.is_dir()
     # An existing directory is used as is.
@@ -723,14 +709,8 @@ def test_ensure_results_dir_creates_missing_directory(
     assert (results_dir / "kept.h5").is_file()
 
 
-def test_ensure_results_dir_does_not_create_parents(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ensure_results_dir_does_not_create_parents(tmp_path: Path) -> None:
     results_dir = tmp_path / "unmounted" / "results"
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
@@ -739,34 +719,23 @@ def test_ensure_results_dir_does_not_create_parents(
             "(No such file or directory)"
         ),
     ):
-        experiment_data_repository.ResultPaths().ensure()
+        _result_paths(results_dir).ensure()
     assert not results_dir.parent.exists()
 
 
-def test_ensure_results_dir_rejects_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ensure_results_dir_rejects_file(tmp_path: Path) -> None:
     results_dir = tmp_path / "results"
     results_dir.touch()
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"Results directory {str(results_dir)!r} is not a directory"),
     ):
-        experiment_data_repository.ResultPaths().ensure()
+        _result_paths(results_dir).ensure()
 
 
-def test_prepare_results_dir_stops_startup_on_flat_result_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
-
-    paths = experiment_data_repository.ResultPaths()
+def test_prepare_results_dir_stops_startup_on_flat_result_files(tmp_path: Path) -> None:
+    paths = _result_paths(tmp_path)
     paths.prepare()
 
     (tmp_path / "2026-03-25 00:59:00.h5").touch()
@@ -776,15 +745,11 @@ def test_prepare_results_dir_stops_startup_on_flat_result_files(
 
 
 def test_prepare_results_dir_only_warns_about_unusable_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     results_dir = tmp_path / "unmounted" / "results"
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
-    experiment_data_repository.ResultPaths().prepare()
+    _result_paths(results_dir).prepare()
 
     assert "cannot be created" in caplog.text
 
@@ -793,45 +758,34 @@ def test_results_dir_expands_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir="~/results"))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    config = mock_config()
+    config.get().data.results_dir = "~/results"
+    config.get().date.timezone = "Europe/Zurich"
     _fake_job_runs(monkeypatch, [])
     results_dir = tmp_path / "results"
     results_dir.mkdir()
 
-    paths = experiment_data_repository.ResultPaths()
+    paths = ResultPaths(config)
     assert paths.require() == results_dir
     assert paths.by_job_id(1) == _result_file(results_dir, 1)
 
 
-def test_require_results_dir_rejects_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_require_results_dir_rejects_file(tmp_path: Path) -> None:
     results_dir = tmp_path / "results"
     results_dir.touch()
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"Results directory {str(results_dir)!r} is not a directory"),
     ):
-        experiment_data_repository.ResultPaths().require()
+        _result_paths(results_dir).require()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses permission checks")
-def test_require_results_dir_reports_permission_denied(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_require_results_dir_reports_permission_denied(tmp_path: Path) -> None:
     locked = tmp_path / "locked"
     results_dir = locked / "results"
     results_dir.mkdir(parents=True)
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(results_dir))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
     locked.chmod(0)
     try:
@@ -842,7 +796,7 @@ def test_require_results_dir_reports_permission_denied(
                 "(Permission denied)"
             ),
         ):
-            experiment_data_repository.ResultPaths().require()
+            _result_paths(results_dir).require()
     finally:
         locked.chmod(0o755)
 
@@ -851,8 +805,9 @@ def test_require_results_dir_reports_absolute_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    config = SimpleNamespace(data=latest.DataConfiguration(results_dir="missing"))
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    config = mock_config()
+    config.get().data.results_dir = "missing"
+    config.get().date.timezone = "Europe/Zurich"
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
@@ -860,7 +815,7 @@ def test_require_results_dir_reports_absolute_path(
             f"Results directory {str(tmp_path / 'missing')!r} does not exist"
         ),
     ):
-        experiment_data_repository.ResultPaths().require()
+        ResultPaths(config).require()
 
 
 def test_result_paths_reads_config_only_on_construction(
@@ -868,44 +823,45 @@ def test_result_paths_reads_config_only_on_construction(
 ) -> None:
     results_dir = tmp_path / "results"
     results_dir.mkdir()
-    reads = 0
 
-    def get_config() -> Any:
-        nonlocal reads
-        reads += 1
-        return SimpleNamespace(
-            data=latest.DataConfiguration(results_dir=str(results_dir))
-        )
+    class CountingConfig(MockConfig):
+        """A `MockConfig` counting its `get()` calls."""
 
-    monkeypatch.setattr(experiment_data_repository, "get_config", get_config)
+        def __init__(self) -> None:
+            super().__init__()
+            self.reads = 0
+
+        def get(self) -> ServiceConfig:
+            self.reads += 1
+            return super().get()
+
+    config = CountingConfig()
+    config.get().data.results_dir = str(results_dir)
+    config.get().date.timezone = "Europe/Zurich"
+    config.reads = 0
     _fake_job_runs(monkeypatch, [1])
 
-    paths = experiment_data_repository.ResultPaths()
-    assert reads == 1
+    paths = ResultPaths(config)
+    assert config.reads == 1
     assert paths.results_dir == results_dir
     assert paths.require() == results_dir
     assert paths.ensure() == results_dir
     assert paths.by_job_id(1) == _result_file(results_dir, 1)
-    assert reads == 1
+    assert config.reads == 1
 
 
 def test_result_paths_error_uses_config_path_captured_on_construction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    monkeypatch.setattr(
-        experiment_data_repository, "get_config_path", lambda: config_path
-    )
-    config = SimpleNamespace(
-        data=latest.DataConfiguration(results_dir=str(tmp_path / "missing"))
-    )
-    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+    config = mock_config(path=config_path)
+    config.get().data.results_dir = str(tmp_path / "missing")
 
     with pytest.raises(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"in {str(config_path)!r}"),
     ):
-        experiment_data_repository.ResultPaths().require()
+        ResultPaths(config).require()
 
 
 def mock_scan_parameter(variable_id: str, *, realtime: bool = False) -> Any:

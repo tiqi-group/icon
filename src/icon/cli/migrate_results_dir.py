@@ -5,9 +5,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import click
+import pytz
 from sqlalchemy.exc import SQLAlchemyError
 
-from icon.config.config import get_config, set_config_path
+from icon.config.config import Config
+from icon.server.data_access.repositories.experiment_data_repository import (
+    ResultPaths,
+    ResultsDirectoryNotFoundError,
+    find_flat_result_files,
+    result_path,
+)
+from icon.server.data_access.repositories.job_run_repository import (
+    JobRunRepository,
+    ScheduledRun,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -41,30 +52,29 @@ class _MigrationError(Exception):
     """A problem that stops the migration before any file is moved."""
 
 
-def _plan(results_dir: Path) -> list[tuple[Path, Path]]:
+def _plan(
+    config: Config,
+    results_dir: Path,
+    timezone: pytz.BaseTzInfo,
+) -> list[tuple[Path, Path]]:
     """Return `(path, destination)` for each result file in the flat layout.
+
+    Args:
+        config: ICON configuration, for the job database location.
+        results_dir: Directory holding the flat result files.
+        timezone: Time zone the flat result file names were created in.
 
     Raises:
         _MigrationError: The job database cannot be read, or has no run for any
             of the files, which suggests it is not the one ICON writes to.
     """
-    # Imported here: see `run_migration`.
-    from icon.server.data_access.repositories.experiment_data_repository import (  # noqa: PLC0415
-        find_flat_result_files,
-        result_path,
-    )
-    from icon.server.data_access.repositories.job_run_repository import (  # noqa: PLC0415
-        JobRunRepository,
-        ScheduledRun,
-    )
-
-    flat = find_flat_result_files(results_dir)
+    flat = find_flat_result_files(results_dir, timezone)
     if not flat:
         return []
 
-    database = get_config().databases.sqlite.file
+    database = config.get().databases.sqlite.file
     try:
-        runs = JobRunRepository.get_scheduled_runs()
+        runs = JobRunRepository.get_scheduled_runs(timezone)
     except SQLAlchemyError as exc:
         raise _MigrationError(
             f"Cannot read the job database {database!r}: {exc}"
@@ -118,18 +128,11 @@ def _move_files(moves: list[tuple[Path, Path]], results_dir: Path) -> int:
     return moved
 
 
-def run_migration(*, dry_run: bool, yes: bool) -> int:
-    # Imported here: importing the repositories reads the config and opens the
-    # job database, which must happen after `--config` is applied.
-    from icon.server.data_access.repositories.experiment_data_repository import (  # noqa: PLC0415
-        ResultPaths,
-        ResultsDirectoryNotFoundError,
-        find_flat_result_files,
-    )
-
+def run_migration(config: Config, *, dry_run: bool, yes: bool) -> int:
+    timezone = pytz.timezone(config.get().date.timezone)
     try:
-        results_dir = ResultPaths().require()
-        plan = _plan(results_dir)
+        results_dir = ResultPaths(config).require()
+        plan = _plan(config, results_dir, timezone)
     except (ResultsDirectoryNotFoundError, _MigrationError) as exc:
         logger.error("%s", exc)  # noqa: TRY400
         return 1
@@ -169,7 +172,7 @@ def run_migration(*, dry_run: bool, yes: bool) -> int:
         "Moved %d of %d flat result file(s) into day folders.", moved, len(plan)
     )
 
-    if remaining := find_flat_result_files(results_dir):
+    if remaining := find_flat_result_files(results_dir, timezone):
         logger.error(
             "%d flat result file(s) remain in %r; ICON will not start until they "
             "are moved.",
@@ -189,7 +192,7 @@ def run_migration(*, dry_run: bool, yes: bool) -> int:
     "config_path",
     type=click.Path(dir_okay=False, path_type=Path),
     default=None,
-    help="Path to the ICON config file to use (defaults to $ICON_CONFIG, else "
+    help="Path to the ICON config file to use (defaults to "
     "~/.config/icon/config.yaml).",
 )
 @click.option(
@@ -210,10 +213,7 @@ def cli(config_path: Path | None, dry_run: bool, yes: bool, verbose: bool) -> No
         format="%(asctime)s.%(msecs)03d | %(levelname)s | %(name)s:%(funcName)s:%(lineno)d - %(message)s",
     )
 
-    if config_path is not None:
-        set_config_path(config_path)
-
-    raise SystemExit(run_migration(dry_run=dry_run, yes=yes))
+    raise SystemExit(run_migration(Config(config_path), dry_run=dry_run, yes=yes))
 
 
 if __name__ == "__main__":

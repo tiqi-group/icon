@@ -8,7 +8,6 @@ import sqlalchemy.orm
 from sqlalchemy import Row, Select, select, update
 from sqlalchemy.exc import NoResultFound
 
-from icon.config.config import get_config
 from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.models.enums import JobRunStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
@@ -27,15 +26,20 @@ class ScheduledRun(NamedTuple):
     experiment_id: str
 
 
-def scheduled_time_to_utc(scheduled_time: datetime) -> datetime:
+def scheduled_time_to_utc(
+    scheduled_time: datetime, timezone: pytz.BaseTzInfo
+) -> datetime:
     """Return `scheduled_time` as an aware time in UTC.
 
     SQLite keeps no time zone, so a scheduled time read back from it is the
-    naive wall-clock time in the configured time zone that `now` created it in.
-    An aware time is only converted.
+    naive wall-clock time in `timezone` that it was created in. An aware time
+    is only converted.
+
+    Args:
+        scheduled_time: The scheduled time as stored or already aware.
+        timezone: Time zone the naive wall-clock time was created in.
     """
     if scheduled_time.tzinfo is None:
-        timezone = pytz.timezone(get_config().date.timezone)
         scheduled_time = timezone.localize(scheduled_time)
     return scheduled_time.astimezone(UTC)
 
@@ -48,9 +52,11 @@ def _select_scheduled_runs() -> Select[tuple[datetime, str]]:
     )
 
 
-def _scheduled_run(row: Row[tuple[datetime, str]]) -> ScheduledRun:
+def _scheduled_run(
+    row: Row[tuple[datetime, str]], timezone: pytz.BaseTzInfo
+) -> ScheduledRun:
     scheduled_time, experiment_id = row
-    return ScheduledRun(scheduled_time_to_utc(scheduled_time), experiment_id)
+    return ScheduledRun(scheduled_time_to_utc(scheduled_time, timezone), experiment_id)
 
 
 def run_cancelled_or_failed(job_run: JobRun) -> bool:
@@ -202,11 +208,14 @@ class JobRunRepository:
         return run
 
     @staticmethod
-    def get_scheduled_run_by_job_id(*, job_id: int) -> ScheduledRun:
+    def get_scheduled_run_by_job_id(
+        *, job_id: int, timezone: pytz.BaseTzInfo
+    ) -> ScheduledRun:
         """Return the scheduled time and experiment of a run by job ID.
 
         Args:
             job_id: ID of the job.
+            timezone: Time zone the stored wall-clock time was created in.
 
         Returns:
             The scheduled start time (in UTC) and experiment ID of the run.
@@ -219,16 +228,19 @@ class JobRunRepository:
                 .limit(1)
             )
 
-            run = _scheduled_run(session.execute(stmt).one())
+            run = _scheduled_run(session.execute(stmt).one(), timezone)
             logger.debug("Got scheduled run for job_id %s", job_id)
         return run
 
     @staticmethod
-    def get_recent_scheduled_runs(*, limit: int) -> list[ScheduledRun]:
+    def get_recent_scheduled_runs(
+        *, limit: int, timezone: pytz.BaseTzInfo
+    ) -> list[ScheduledRun]:
         """Return the scheduled time (in UTC) and experiment of the most recent runs.
 
         Args:
             limit: Maximum number of runs to return.
+            timezone: Time zone the stored wall-clock times were created in.
 
         Returns:
             Runs ordered from newest to oldest.
@@ -241,16 +253,21 @@ class JobRunRepository:
                 .limit(limit)
             )
 
-            runs = [_scheduled_run(row) for row in session.execute(stmt)]
+            runs = [_scheduled_run(row, timezone) for row in session.execute(stmt)]
             logger.debug("Got the %s most recent scheduled runs", limit)
         return runs
 
     @staticmethod
-    def get_scheduled_runs() -> list[ScheduledRun]:
-        """Return the scheduled time (in UTC) and experiment of every run."""
+    def get_scheduled_runs(timezone: pytz.BaseTzInfo) -> list[ScheduledRun]:
+        """Return the scheduled time (in UTC) and experiment of every run.
+
+        Args:
+            timezone: Time zone the stored wall-clock times were created in.
+        """
         with sqlalchemy.orm.Session(engine) as session:
             return [
-                _scheduled_run(row) for row in session.execute(_select_scheduled_runs())
+                _scheduled_run(row, timezone)
+                for row in session.execute(_select_scheduled_runs())
             ]
 
     @staticmethod

@@ -29,7 +29,7 @@ import numpy as np
 import sqlalchemy
 import sqlalchemy.orm
 
-from icon.config.config import get_config
+from icon.config.config import Config
 from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
@@ -39,6 +39,8 @@ from icon.server.data_access.models.sqlite.scan_parameter import ScanParameter
 from icon.server.data_access.repositories.experiment_data_repository import ResultPaths
 
 logger = logging.getLogger(__name__)
+
+config = Config()
 
 # ---------------------------------------------------------------------------
 # Shared experiment source — reused across all generated jobs
@@ -76,6 +78,7 @@ def _insert_job_and_run(
         status=JobStatus.PROCESSED,
         repetitions=1,
         number_of_shots=1,
+        created=datetime.now(timezone.utc),
     )
     session.add(job)
     session.flush()  # populate job.id
@@ -105,7 +108,7 @@ def _hdf5_path(job_id: int) -> str:
     Asks the server for the path rather than rebuilding it, since the scheduled
     time read back from SQLite differs from the one inserted (no time zone).
     """
-    paths = ResultPaths()
+    paths = ResultPaths(config)
     paths.ensure()
     path = paths.by_job_id(job_id)
     path.parent.mkdir(exist_ok=True)
@@ -326,6 +329,7 @@ def _insert_job_and_run_2d(
         status=JobStatus.PROCESSED,
         repetitions=1,
         number_of_shots=1,
+        created=datetime.now(timezone.utc),
     )
     session.add(job)
     session.flush()
@@ -477,8 +481,8 @@ def generate_2d_gaussian() -> int:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(message)s")
 
-    logger.info("Results dir : %s", get_config().data.results_dir)
-    logger.info("Database    : %s", get_config().databases.sqlite.file)
+    logger.info("Results dir : %s", config.get().data.results_dir)
+    logger.info("Database    : %s", config.get().databases.sqlite.file)
     logger.info("")
 
     generate_clean_lorentzian()
