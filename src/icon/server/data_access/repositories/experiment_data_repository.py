@@ -107,64 +107,112 @@ class FlatResultLayoutError(RuntimeError):
     """Raised when result files still sit directly in the results directory."""
 
 
-def _results_dir() -> Path:
-    """Return the configured results directory, with `~` expanded."""
-    return Path(get_config().data.results_dir).expanduser()
+class ResultPaths:
+    """Paths of the experiment data result files, rooted in the configured directory.
 
-
-def require_results_dir() -> Path:
-    """Return the configured results directory, which must exist.
-
-    Raises:
-        ResultsDirectoryNotFoundError: The directory does not exist, is not a
-            directory or cannot be accessed, so no experiment data can be saved.
+    The results directory and the config file location are read from the config
+    exactly once, on construction; all methods work on the values stored then.
     """
-    results_dir = _results_dir()
-    try:
-        mode = results_dir.stat().st_mode
-    except FileNotFoundError:
-        problem = "does not exist"
-    except OSError as exc:
-        problem = f"cannot be accessed ({exc.strerror})"
-    else:
-        if stat.S_ISDIR(mode):
-            return results_dir
-        problem = "is not a directory"
-    raise _results_dir_error(results_dir, problem)
 
+    def __init__(self) -> None:
+        self.results_dir = Path(get_config().data.results_dir).expanduser()
+        self._config_path = get_config_path()
 
-def ensure_results_dir() -> Path:
-    """Return the configured results directory, creating it if it does not exist.
+    def require(self) -> Path:
+        """Return the results directory, which must exist.
 
-    Missing parent directories are not created, so that a path on an unmounted
-    drive fails instead of filling the local disk.
+        Raises:
+            ResultsDirectoryNotFoundError: The directory does not exist, is not a
+                directory or cannot be accessed, so no experiment data can be saved.
+        """
+        try:
+            mode = self.results_dir.stat().st_mode
+        except FileNotFoundError:
+            problem = "does not exist"
+        except OSError as exc:
+            problem = f"cannot be accessed ({exc.strerror})"
+        else:
+            if stat.S_ISDIR(mode):
+                return self.results_dir
+            problem = "is not a directory"
+        raise self._error(problem)
 
-    Raises:
-        ResultsDirectoryNotFoundError: The directory cannot be created, is not
-            a directory or cannot be accessed.
-    """
-    results_dir = _results_dir()
-    try:
-        results_dir.mkdir()
-    except FileExistsError:
-        pass  # Whether it is a usable directory is checked below.
-    except OSError as exc:
-        raise _results_dir_error(
-            results_dir, f"cannot be created ({exc.strerror})"
-        ) from exc
-    else:
-        logger.info("Created results directory %r.", str(results_dir.absolute()))
-    return require_results_dir()
+    def ensure(self) -> Path:
+        """Return the results directory, creating it if it does not exist.
 
+        Missing parent directories are not created, so that a path on an unmounted
+        drive fails instead of filling the local disk.
 
-def _results_dir_error(
-    results_dir: Path, problem: str
-) -> ResultsDirectoryNotFoundError:
-    return ResultsDirectoryNotFoundError(
-        f"Results directory {str(results_dir.absolute())!r} {problem}, so no "
-        "experiment data can be saved. Set 'data.results_dir' in "
-        f"{str(get_config_path())!r} to a directory ICON can access."
-    )
+        Raises:
+            ResultsDirectoryNotFoundError: The directory cannot be created, is not
+                a directory or cannot be accessed.
+        """
+        try:
+            self.results_dir.mkdir()
+        except FileExistsError:
+            pass  # Whether it is a usable directory is checked below.
+        except OSError as exc:
+            raise self._error(f"cannot be created ({exc.strerror})") from exc
+        else:
+            logger.info(
+                "Created results directory %r.", str(self.results_dir.absolute())
+            )
+        return self.require()
+
+    def prepare(self) -> None:
+        """Prepare the results directory for the server to start.
+
+        Creates the directory if it does not exist. If it is unusable, only a
+        warning is logged, as scans then fail with the same message.
+
+        Raises:
+            SystemExit: Result files still use the flat layout, so ICON would not
+                find them.
+        """
+        try:
+            results_dir = self.ensure()
+        except ResultsDirectoryNotFoundError as exc:
+            logger.warning("%s", exc)
+            return
+        try:
+            require_day_folder_layout(results_dir)
+        except FlatResultLayoutError as exc:
+            logger.error("%s", exc)  # noqa: TRY400
+            raise SystemExit(1) from None
+
+    def by_job_id(self, job_id: int) -> Path:
+        """Return the HDF5 file path for a job.
+
+        Args:
+            job_id: Job identifier.
+
+        Returns:
+            Path derived from the job's scheduled time and experiment (see
+            `result_path`).
+        """
+        return self._path_for(
+            JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id)
+        )
+
+    def recent_paths(self) -> list[Path]:
+        """Return the paths of the newest result files, newest first."""
+        return [
+            self._path_for(run)
+            for run in JobRunRepository.get_recent_scheduled_runs(
+                limit=MOST_RECENT_JOB_RUNS
+            )
+        ]
+
+    def _path_for(self, run: ScheduledRun) -> Path:
+        """Return the path of `run`'s result file under the results directory."""
+        return result_path(self.results_dir, run)
+
+    def _error(self, problem: str) -> ResultsDirectoryNotFoundError:
+        return ResultsDirectoryNotFoundError(
+            f"Results directory {str(self.results_dir.absolute())!r} {problem}, so no "
+            "experiment data can be saved. Set 'data.results_dir' in "
+            f"{str(self._config_path)!r} to a directory ICON can access."
+        )
 
 
 _RESULT_TIME_FORMAT = "%Y%m%dT%H%M%S.%fZ"
@@ -258,53 +306,6 @@ def require_day_folder_layout(results_dir: Path) -> None:
             "icon-migrate-results-dir "
             f"--config {shlex.quote(str(get_config_path()))}"
         )
-
-
-def prepare_results_dir() -> None:
-    """Prepare the results directory for the server to start.
-
-    Creates the directory if it does not exist. If it is unusable, only a
-    warning is logged, as scans then fail with the same message.
-
-    Raises:
-        SystemExit: Result files still use the flat layout, so ICON would not
-            find them.
-    """
-    try:
-        results_dir = ensure_results_dir()
-    except ResultsDirectoryNotFoundError as exc:
-        logger.warning("%s", exc)
-        return
-    try:
-        require_day_folder_layout(results_dir)
-    except FlatResultLayoutError as exc:
-        logger.error("%s", exc)  # noqa: TRY400
-        raise SystemExit(1) from None
-
-
-def get_result_path_by_job_id(job_id: int) -> Path:
-    """Return the HDF5 file path for a job.
-
-    Args:
-        job_id: Job identifier.
-
-    Returns:
-        Path derived from the job's scheduled time and experiment (see
-        `result_path`).
-    """
-    return result_path(
-        _results_dir(), JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id)
-    )
-
-
-def _recent_result_paths(results_dir: Path) -> list[Path]:
-    """Return the newest result files, newest first."""
-    return [
-        result_path(results_dir, run)
-        for run in JobRunRepository.get_recent_scheduled_runs(
-            limit=MOST_RECENT_JOB_RUNS
-        )
-    ]
 
 
 def resize_dataset(dataset: h5py.Dataset, next_index: int, axis: int) -> None:
@@ -572,7 +573,7 @@ class ExperimentDataRepository:
                 not exist.
         """
         h5_path = result_path(
-            require_results_dir(),
+            ResultPaths().require(),
             JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id),
         )
         h5_path.parent.mkdir(exist_ok=True)
@@ -609,7 +610,7 @@ class ExperimentDataRepository:
             local_parameter_timestamp: Optional timestamp for local parameters.
             parameters: Scan parameters.
         """
-        h5_path = get_result_path_by_job_id(job_id)
+        h5_path = ResultPaths().by_job_id(job_id)
         job = JobRepository.get_job_by_id(job_id=job_id, load_experiment_source=True)
 
         with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
@@ -662,7 +663,7 @@ class ExperimentDataRepository:
             job_id: Job identifier.
             data_point: Data point payload to append.
         """
-        h5_path = get_result_path_by_job_id(job_id)
+        h5_path = ResultPaths().by_job_id(job_id)
 
         with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
             write_experiment_data_point(h5file, data_point)
@@ -694,7 +695,7 @@ class ExperimentDataRepository:
             timestamp: ISO timestamp string.
             parameter_values: Mapping of parameter id to value.
         """
-        h5_path = get_result_path_by_job_id(job_id)
+        h5_path = ResultPaths().by_job_id(job_id)
         parameter_updates = {}
         with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
             parameters_group = h5file.require_group("parameters")
@@ -771,7 +772,7 @@ class ExperimentDataRepository:
         Returns:
             Experiment data payload suitable for the API.
         """
-        h5_path = get_result_path_by_job_id(job_id)
+        h5_path = ResultPaths().by_job_id(job_id)
 
         if not Path(h5_path).exists():
             logger.warning("The file %s does not exist.", h5_path)
@@ -809,11 +810,11 @@ class ExperimentDataRepository:
         """
         if job_id is not None:
             try:
-                paths = [get_result_path_by_job_id(job_id)]
+                paths = [ResultPaths().by_job_id(job_id)]
             except NoResultFound:
                 return None
         else:
-            paths = _recent_result_paths(_results_dir())
+            paths = ResultPaths().recent_paths()
 
         for path in paths:
             if not path.is_file():
@@ -1402,7 +1403,7 @@ def write_fit_result_by_job_id(
         job_id: Job identifier.
         fit_results: The fit result to persist (device_id, FitResult tuples).
     """
-    h5_path = get_result_path_by_job_id(job_id)
+    h5_path = ResultPaths().by_job_id(job_id)
     with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
         for device_id, fit_result in fit_results:
             fits_group = h5file.require_group("fits").require_group(device_id)
@@ -1422,7 +1423,7 @@ def get_fit_results_by_job_id(*, job_id: int) -> dict[str, dict[str, FitResult]]
     Returns:
         Dict mapping result channel names to their fit result dicts.
     """
-    h5_path = get_result_path_by_job_id(job_id)
+    h5_path = ResultPaths().by_job_id(job_id)
     if not h5_path.exists():
         return {}
 
@@ -1440,7 +1441,7 @@ def delete_fit_result_by_job_id(
         result_channel: Name of the result channel whose fit to delete.
         device_id: ID of the device for which to delete the fits
     """
-    h5_path = get_result_path_by_job_id(job_id)
+    h5_path = ResultPaths().by_job_id(job_id)
     with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
         fits = h5file.get("fits", {}).get(device_id)
         if fits is not None and result_channel in fits:

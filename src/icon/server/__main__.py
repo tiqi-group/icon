@@ -51,7 +51,7 @@ def start_server() -> None:
     from icon.server.api.api_service import APIService
     from icon.server.data_access.db_context.sqlite.migrations import run_migrations
     from icon.server.data_access.repositories.experiment_data_repository import (
-        prepare_results_dir,
+        ResultPaths,
     )
     from icon.server.hardware_processing.worker import (
         HardwareProcessingWorker,
@@ -66,7 +66,7 @@ def start_server() -> None:
     patch_web_server()
     patch_serialization_methods()
     run_migrations()
-    prepare_results_dir()
+    ResultPaths().prepare()
 
     SRM.start_srm()
 

@@ -36,10 +36,7 @@ from icon.server.data_access.models.sqlite.experiment_source import ExperimentSo
 from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.models.sqlite.job_run import JobRun
 from icon.server.data_access.models.sqlite.scan_parameter import ScanParameter
-from icon.server.data_access.repositories.experiment_data_repository import (
-    ensure_results_dir,
-    get_result_path_by_job_id,
-)
+from icon.server.data_access.repositories.experiment_data_repository import ResultPaths
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +105,9 @@ def _hdf5_path(job_id: int) -> str:
     Asks the server for the path rather than rebuilding it, since the scheduled
     time read back from SQLite differs from the one inserted (no time zone).
     """
-    ensure_results_dir()
-    path = get_result_path_by_job_id(job_id)
+    paths = ResultPaths()
+    paths.ensure()
+    path = paths.by_job_id(job_id)
     path.parent.mkdir(exist_ok=True)
     return str(path)
 

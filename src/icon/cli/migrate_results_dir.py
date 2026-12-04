@@ -122,13 +122,13 @@ def run_migration(*, dry_run: bool, yes: bool) -> int:
     # Imported here: importing the repositories reads the config and opens the
     # job database, which must happen after `--config` is applied.
     from icon.server.data_access.repositories.experiment_data_repository import (  # noqa: PLC0415
+        ResultPaths,
         ResultsDirectoryNotFoundError,
         find_flat_result_files,
-        require_results_dir,
     )
 
     try:
-        results_dir = require_results_dir()
+        results_dir = ResultPaths().require()
         plan = _plan(results_dir)
     except (ResultsDirectoryNotFoundError, _MigrationError) as exc:
         logger.error("%s", exc)  # noqa: TRY400

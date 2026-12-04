@@ -655,8 +655,9 @@ def test_initialize_for_job_id_creates_file_in_day_folder(
     second = tmp_path / "2026-03-25" / "20260325T000000.000000Z_Ramsey_fine.h5"
     assert first.is_file()
     assert second.is_file()
-    assert experiment_data_repository.get_result_path_by_job_id(1) == first
-    assert experiment_data_repository.get_result_path_by_job_id(2) == second
+    paths = experiment_data_repository.ResultPaths()
+    assert paths.by_job_id(1) == first
+    assert paths.by_job_id(2) == second
 
 
 def test_require_day_folder_layout_rejects_flat_result_files(
@@ -713,11 +714,12 @@ def test_ensure_results_dir_creates_missing_directory(
     )
     monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
-    assert experiment_data_repository.ensure_results_dir() == results_dir
+    paths = experiment_data_repository.ResultPaths()
+    assert paths.ensure() == results_dir
     assert results_dir.is_dir()
     # An existing directory is used as is.
     (results_dir / "kept.h5").touch()
-    assert experiment_data_repository.ensure_results_dir() == results_dir
+    assert paths.ensure() == results_dir
     assert (results_dir / "kept.h5").is_file()
 
 
@@ -737,7 +739,7 @@ def test_ensure_results_dir_does_not_create_parents(
             "(No such file or directory)"
         ),
     ):
-        experiment_data_repository.ensure_results_dir()
+        experiment_data_repository.ResultPaths().ensure()
     assert not results_dir.parent.exists()
 
 
@@ -755,7 +757,7 @@ def test_ensure_results_dir_rejects_file(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"Results directory {str(results_dir)!r} is not a directory"),
     ):
-        experiment_data_repository.ensure_results_dir()
+        experiment_data_repository.ResultPaths().ensure()
 
 
 def test_prepare_results_dir_stops_startup_on_flat_result_files(
@@ -764,11 +766,12 @@ def test_prepare_results_dir_stops_startup_on_flat_result_files(
     config = SimpleNamespace(data=latest.DataConfiguration(results_dir=str(tmp_path)))
     monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
-    experiment_data_repository.prepare_results_dir()
+    paths = experiment_data_repository.ResultPaths()
+    paths.prepare()
 
     (tmp_path / "2026-03-25 00:59:00.h5").touch()
     with pytest.raises(SystemExit) as exc_info:
-        experiment_data_repository.prepare_results_dir()
+        paths.prepare()
     assert exc_info.value.code == 1
 
 
@@ -781,7 +784,7 @@ def test_prepare_results_dir_only_warns_about_unusable_directory(
     )
     monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
 
-    experiment_data_repository.prepare_results_dir()
+    experiment_data_repository.ResultPaths().prepare()
 
     assert "cannot be created" in caplog.text
 
@@ -796,10 +799,9 @@ def test_results_dir_expands_home(
     results_dir = tmp_path / "results"
     results_dir.mkdir()
 
-    assert experiment_data_repository.require_results_dir() == results_dir
-    assert experiment_data_repository.get_result_path_by_job_id(1) == _result_file(
-        results_dir, 1
-    )
+    paths = experiment_data_repository.ResultPaths()
+    assert paths.require() == results_dir
+    assert paths.by_job_id(1) == _result_file(results_dir, 1)
 
 
 def test_require_results_dir_rejects_file(
@@ -816,7 +818,7 @@ def test_require_results_dir_rejects_file(
         experiment_data_repository.ResultsDirectoryNotFoundError,
         match=re.escape(f"Results directory {str(results_dir)!r} is not a directory"),
     ):
-        experiment_data_repository.require_results_dir()
+        experiment_data_repository.ResultPaths().require()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses permission checks")
@@ -840,7 +842,7 @@ def test_require_results_dir_reports_permission_denied(
                 "(Permission denied)"
             ),
         ):
-            experiment_data_repository.require_results_dir()
+            experiment_data_repository.ResultPaths().require()
     finally:
         locked.chmod(0o755)
 
@@ -858,7 +860,52 @@ def test_require_results_dir_reports_absolute_path(
             f"Results directory {str(tmp_path / 'missing')!r} does not exist"
         ),
     ):
-        experiment_data_repository.require_results_dir()
+        experiment_data_repository.ResultPaths().require()
+
+
+def test_result_paths_reads_config_only_on_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reads = 0
+
+    def get_config() -> Any:
+        nonlocal reads
+        reads += 1
+        return SimpleNamespace(
+            data=latest.DataConfiguration(results_dir=str(results_dir))
+        )
+
+    monkeypatch.setattr(experiment_data_repository, "get_config", get_config)
+    _fake_job_runs(monkeypatch, [1])
+
+    paths = experiment_data_repository.ResultPaths()
+    assert reads == 1
+    assert paths.results_dir == results_dir
+    assert paths.require() == results_dir
+    assert paths.ensure() == results_dir
+    assert paths.by_job_id(1) == _result_file(results_dir, 1)
+    assert reads == 1
+
+
+def test_result_paths_error_uses_config_path_captured_on_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    monkeypatch.setattr(
+        experiment_data_repository, "get_config_path", lambda: config_path
+    )
+    config = SimpleNamespace(
+        data=latest.DataConfiguration(results_dir=str(tmp_path / "missing"))
+    )
+    monkeypatch.setattr(experiment_data_repository, "get_config", lambda: config)
+
+    with pytest.raises(
+        experiment_data_repository.ResultsDirectoryNotFoundError,
+        match=re.escape(f"in {str(config_path)!r}"),
+    ):
+        experiment_data_repository.ResultPaths().require()
 
 
 def mock_scan_parameter(variable_id: str, *, realtime: bool = False) -> Any:
