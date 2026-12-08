@@ -138,7 +138,6 @@ class RFSoCController(HardwareController):
             return
         logger.info("Connected to %r", self._client)
         await self._register_session()
-        await self._confirm_firmware_update()
         try:
             self._device_id = await self._client.get_device_id()
         except (RPCError, OSError) as e:
@@ -155,29 +154,6 @@ class RFSoCController(HardwareController):
                 "Could not register the session on %s: %s", self.display_name, e
             )
 
-    async def _confirm_firmware_update(self) -> None:
-        """Check the firmware update state, as the base API requires on every connect.
-
-        A trial firmware is confirmed, since the connection shows that it runs and is
-        reachable.
-        """
-        try:
-            state = await self._client.check_update()
-            if state is UpdateState.TRIAL:
-                logger.info("Confirming the trial firmware of %s", self.display_name)
-                await self._client.confirm_update()
-            elif state in (UpdateState.FAILED, UpdateState.ROLLED_BACK):
-                logger.warning("Firmware update of %s: %s", self.display_name, state)
-        except RPCResponseError as e:
-            logger.info(
-                "Firmware update state of %s is unavailable: %s", self.display_name, e
-            )
-        except (RPCError, OSError) as e:
-            logger.warning(
-                "Could not check the firmware update state of %s: %s",
-                self.display_name,
-                e,
-            )
 
     def _ensure_connected(self) -> None:
         if not self.connected:
