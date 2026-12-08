@@ -41,6 +41,12 @@ CLIENT_NAME: Final = f"ICON@{socket.gethostname()}"
 SEQUENCE_TIME_FACTOR: Final = 1.5
 """Factor on the time the shots of a task take, to allow for the overhead per shot."""
 
+MAX_SHOT_TIME: Final = 60.0
+"""Seconds a shot may last at most; :meth:`RFSoCController.send` refuses longer sequences.
+
+Guards against implausible sequence times.
+"""
+
 
 # *** Event loop
 #
@@ -190,7 +196,12 @@ class RFSoCController(HardwareController):
 
         If the device is already occupied with a task or a loaded sequence, any task is
         aborted and any sequence removed before retry.
+
+        Raises:
+            DeviceError: if ``data`` is not valid JSON, or if a shot of the sequence takes
+                longer than :data:`MAX_SHOT_TIME`.
         """
+        self._sequence_id = None
         self._ensure_connected()
         header = _decode_header(data)
         self._task_timeout = (
@@ -200,7 +211,6 @@ class RFSoCController(HardwareController):
         self._channel_layout = ChannelLayout.from_header(
             header, device_id=self._device_id
         )
-        self._sequence_id = None
         sequence_id = hashlib.sha256(data.encode()).hexdigest()
         try:
             self._sync.run(self._client.load_sequence(sequence_id, data))
@@ -290,8 +300,17 @@ def _shots_time(header: dict[str, Any]) -> float:
     """Seconds all shots of the sequence take, as given in its header.
 
     Zero for sequences generated without their time.
+
+    Raises:
+        DeviceError: if a shot takes longer than :data:`MAX_SHOT_TIME`.
     """
-    return header.get("shots", 1) * header.get("sequence_max_time_ns", 0) * 1e-9
+    shot_time = header.get("sequence_max_time_ns", 0) / 1e9
+    if shot_time > MAX_SHOT_TIME:
+        raise DeviceError(
+            f"Sequence time per shot of {shot_time:g}s exceeds the maximum of "
+            f"{MAX_SHOT_TIME:g}s, e.g. as a time of the sequence is negative."
+        )
+    return header.get("shots", 1) * shot_time
 
 
 # *** Zedboard compatibility

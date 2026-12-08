@@ -32,9 +32,11 @@ from icon.server.data_access.experiment_data import Readouts
 from icon.server.hardware_processing.hardware_controller import StatusFlag
 from icon.server.hardware_processing.rfsoc_controller import (
     CLIENT_NAME,
+    MAX_SHOT_TIME,
     ChannelLayout,
     RFSoCController,
     _decode_header,
+    _shots_time,
     to_zedboard_readouts,
 )
 
@@ -507,6 +509,27 @@ def test_task_timeout_of_the_sequence(device: FakeDevice) -> None:
     # The margin and 1.5 times the shots
     with pytest.raises(TimeoutError, match=r"did not finish within 0\.08s"):
         controller.receive()
+
+
+def test_shots_time_allows_the_maximum_time_per_shot() -> None:
+    header = {"shots": 3, "sequence_max_time_ns": MAX_SHOT_TIME * 1e9}
+    assert _shots_time(header) == 3 * MAX_SHOT_TIME
+
+
+def test_send_refuses_too_long_shots(
+    device: FakeDevice, controller: RFSoCController
+) -> None:
+    controller.connect()
+    controller.send(SEQUENCE)
+    loads = device.methods.count("exp.loadSequence")
+    # A negative time the sequence generator wrapped around to a huge unsigned value
+    sequence = make_sequence(shots=2, sequence_max_time_ns=1.4757395258967641e20)
+    with pytest.raises(DeviceError, match=r"exceeds the maximum of 60s"):
+        controller.send(sequence)
+    assert device.methods.count("exp.loadSequence") == loads
+    # Neither the refused nor the previously loaded sequence runs
+    with pytest.raises(DeviceError, match="no sequence was loaded"):
+        controller.run()
 
 
 def test_receive_fails_on_aborted_task(
