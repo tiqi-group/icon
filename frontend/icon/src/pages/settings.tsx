@@ -42,6 +42,11 @@ const HARDWARE_CONTROLLERS: Pick<
     args: { host: "localhost", port: 6007 },
   },
   {
+    controller_module: "icon.server.hardware_processing.qendrapulse_controller",
+    controller_class: "QendraPulseController",
+    args: { host: "localhost", port: 6098 },
+  },
+  {
     controller_module: "icon.server.hardware_processing.fastino_controller",
     controller_class: "FastinoController",
     args: {},
