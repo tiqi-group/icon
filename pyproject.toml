@@ -192,7 +192,6 @@ markers = [
 ]
 
 [tool.uv.sources]
-# TODO: use the published package once qendra-device-client is released
-qendra-device-client = { path = "../gateway/client", editable = true }
+# qendra-device-client = { path = "../gateway/client", editable = true }
 # tiqi-zedboard = { path = "../tiqi-zedboard", editable = true }
 # pydase = { path = "../pydase/", editable = true }

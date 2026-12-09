@@ -1091,7 +1091,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13" },
     { name = "pydase", specifier = ">=0.10.21" },
     { name = "pytz", specifier = ">=2024.2" },
-    { name = "qendra-device-client", marker = "extra == 'server'", editable = "../gateway/client" },
+    { name = "qendra-device-client", marker = "extra == 'server'", specifier = ">=0.1.0" },
     { name = "scipy", marker = "extra == 'server'", specifier = ">=1.14.0" },
     { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0.36" },
     { name = "tables", marker = "extra == 'server'", specifier = ">=3.10.1" },
@@ -3295,21 +3295,13 @@ wheels = [
 [[package]]
 name = "qendra-device-client"
 version = "0.1.0"
-source = { editable = "../gateway/client" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgpack" },
 ]
-
-[package.metadata]
-requires-dist = [{ name = "msgpack", specifier = ">=1.0.5,<2" }]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.13.0" },
-    { name = "pyright", specifier = ">=1.1.391" },
-    { name = "pytest", specifier = ">=8.3.4" },
-    { name = "pytest-asyncio", specifier = ">=0.24" },
-    { name = "ruff", specifier = ">=0.8.4" },
+sdist = { url = "https://files.pythonhosted.org/packages/86/3a/664493c8945b5614b7196256d8cca46143a2710242a9339defdc620c7e79/qendra_device_client-0.1.0.tar.gz", hash = "sha256:032bf599a596884677bb4af31c3171dfb26a9b1d7b5a8c89f1a6d88c7a796dc7", size = 79364, upload-time = "2026-12-09T10:15:24.708Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5a/ea/694f1b98868b745744276077dc9025dd17574d2afaabc6ff17aa557b9cf5/qendra_device_client-0.1.0-py3-none-any.whl", hash = "sha256:044ab81dafca7c43e509ccdaf5e556c6f21f2ad0caa06a66869ea5ab71dd058e", size = 93023, upload-time = "2026-12-09T10:15:23.202Z" },
 ]
 
 [[package]]
