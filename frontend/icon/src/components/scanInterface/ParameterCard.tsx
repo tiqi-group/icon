@@ -31,6 +31,7 @@ import {
   getScanParameterOptions,
   getScanParameterSearchOptions,
 } from "../../utils/scanUtils";
+import { NumberTextField } from "./NumberTextField";
 import { ParameterSearch } from "./ParameterSearch";
 
 const renderPatternLabel = (pattern: ScanPattern): string => {
@@ -369,17 +370,16 @@ export const ParameterCard = ({
             </ToggleButtonGroup>
 
             {inputMode === "spanCenter" ? (
-              <TextField
+              <NumberTextField
                 required
                 disabled={!param.id}
                 label="Span"
                 size="small"
-                type="number"
                 fullWidth
                 value={Math.abs(span)}
                 helperText={spanCentreText}
-                onChange={(e) => {
-                  const newSpan = Math.abs(Number(e.target.value));
+                onValueChange={(value) => {
+                  const newSpan = Math.abs(value);
                   const center = liveCenter(
                     (param.generation.start + param.generation.stop) / 2,
                   );
@@ -402,22 +402,21 @@ export const ParameterCard = ({
               />
             ) : (
               <>
-                <TextField
+                <NumberTextField
                   required
                   disabled={!param.id}
                   label="Start"
                   size="small"
-                  type="number"
                   fullWidth
                   value={param.generation.start}
-                  onChange={(e) =>
+                  onValueChange={(value) =>
                     dispatchScanInfoStateUpdate({
                       type: "UPDATE_PARAMETER",
                       index,
                       payload: {
                         generation: {
                           ...param.generation,
-                          start: Number(e.target.value),
+                          start: value,
                         },
                       },
                     })
@@ -432,22 +431,21 @@ export const ParameterCard = ({
                     },
                   }}
                 />
-                <TextField
+                <NumberTextField
                   required
                   disabled={!param.id}
                   label="Stop"
                   size="small"
-                  type="number"
                   fullWidth
                   value={param.generation.stop}
-                  onChange={(e) =>
+                  onValueChange={(value) =>
                     dispatchScanInfoStateUpdate({
                       type: "UPDATE_PARAMETER",
                       index,
                       payload: {
                         generation: {
                           ...param.generation,
-                          stop: Number(e.target.value),
+                          stop: value,
                         },
                       },
                     })
@@ -465,23 +463,22 @@ export const ParameterCard = ({
               </>
             )}
 
-            <TextField
+            <NumberTextField
               required
               disabled={!param.id}
               label="Points"
               size="small"
-              type="number"
               fullWidth
               error={param.generation.points < 1}
               value={param.generation.points}
-              onChange={(e) =>
+              onValueChange={(value) =>
                 dispatchScanInfoStateUpdate({
                   type: "UPDATE_PARAMETER",
                   index,
                   payload: {
                     generation: {
                       ...param.generation,
-                      points: Number(e.target.value),
+                      points: value,
                     },
                   },
                 })
