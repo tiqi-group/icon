@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pydase
 
+from icon.server.api.parameters_controller import ParametersController
 from icon.server.data_access.repositories.experiment_data_repository import (
     DEFAULT_MAX_TRANSFER_BYTES,
     ExperimentDataRepository,
@@ -23,6 +24,18 @@ class ExperimentDataController(pydase.DataService):
 
     Provides API methods to fetch experiment data associated with jobs.
     """
+
+    def __init__(
+        self, parameters_controller: ParametersController | None = None
+    ) -> None:
+        """Create a new ExperimentDataController.
+
+        Args:
+            parameters_controller: Reference to the parameters controller. Used to
+                look up the unit of the fitted scan parameter.
+        """
+        super().__init__()
+        self._parameters_controller = parameters_controller
 
     async def get_experiment_data_by_job_id(
         self,
@@ -150,6 +163,11 @@ class ExperimentDataController(pydase.DataService):
         x = np.array([float(scan_values[i]) for i in indices])
         y = np.array([float(channel_values[i]) for i in indices])
 
+        metadata = (
+            self._parameters_controller._all_parameter_metadata.get(scan_param_name)
+            if self._parameters_controller is not None
+            else None
+        )
         fit_result = await asyncio.to_thread(
             run_curve_fit,
             x=x,
@@ -158,7 +176,9 @@ class ExperimentDataController(pydase.DataService):
             func_type=func_type,  # type: ignore[arg-type]
             x_range=x_range,
             init=init,
+            x_unit=metadata["unit"] if metadata is not None else None,
         )
+        fit_result.x_parameter = scan_param_name
 
         if fit_result.success:
             await asyncio.to_thread(
