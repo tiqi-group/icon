@@ -42,7 +42,11 @@ def results_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config.get().date.timezone = "Europe/Zurich"
     config.get().databases.sqlite.file = str(tmp_path / "jobs.db")
     monkeypatch.setattr(migrate_results_dir, "Config", lambda _path=None: config)
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda _timezone: RUNS)
+    monkeypatch.setattr(
+        JobRunRepository,
+        "get_scheduled_runs",
+        staticmethod(lambda _timezone: RUNS),
+    )
     for name in FLAT_FILES:
         (tmp_path / name).write_text(name)
     (tmp_path / "analysis.h5").touch()
@@ -68,7 +72,9 @@ def test_file_without_run_keeps_only_the_time(
     results_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        JobRunRepository, "get_scheduled_runs", lambda _timezone: RUNS[:1]
+        JobRunRepository,
+        "get_scheduled_runs",
+        staticmethod(lambda _timezone: RUNS[:1]),
     )
 
     result = CliRunner().invoke(cli, ["--yes"])
@@ -81,7 +87,11 @@ def test_no_file_with_a_run_aborts(
     results_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Most likely the config points at another ICON instance's database.
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", lambda _timezone: [])
+    monkeypatch.setattr(
+        JobRunRepository,
+        "get_scheduled_runs",
+        staticmethod(lambda _timezone: []),
+    )
 
     result = CliRunner().invoke(cli, ["--yes"])
 
@@ -96,7 +106,9 @@ def test_unreadable_database_aborts(
     def get_scheduled_runs(_timezone: pytz.BaseTzInfo) -> list[ScheduledRun]:
         raise OperationalError("SELECT", {}, Exception("no such table: job_runs"))
 
-    monkeypatch.setattr(JobRunRepository, "get_scheduled_runs", get_scheduled_runs)
+    monkeypatch.setattr(
+        JobRunRepository, "get_scheduled_runs", staticmethod(get_scheduled_runs)
+    )
 
     result = CliRunner().invoke(cli, ["--yes"])
 

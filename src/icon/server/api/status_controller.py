@@ -1,15 +1,18 @@
 import asyncio
 import contextlib
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import pydase
 from pydase.task.decorator import task
+
+if TYPE_CHECKING:
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
+
 
 from icon.config.config import Config
 from icon.server.data_access.db_context.influxdb import influxdb_v1
 from icon.server.data_access.experiment_library_client import ExperimentLibraryClient
 from icon.server.hardware_processing.devices import Devices, Hardware
-from icon.server.web_server.socketio_emit_queue import emit_queue
 
 
 class Error(TypedDict):
@@ -42,9 +45,12 @@ class StatusController(pydase.DataService):
         config: Config,
         devices: Devices,
         experiment_library_client: ExperimentLibraryClient,
+        *,
+        emit_queue: "EmitQueue",
     ) -> None:
         super().__init__()
         self.__devices = devices
+        self._emit_queue = emit_queue
         self._influxdb_available = False
         self._experiment_library_client = experiment_library_client
         self._hardware_status: list[HardwareStatus] = []
@@ -77,7 +83,7 @@ class StatusController(pydase.DataService):
         status = influxdb_v1.is_responsive(self._config.get().databases.influxdbv1)
 
         self._influxdb_available = status
-        emit_queue.put({"event": "status.influxdb", "data": status})
+        self._emit_queue.put({"event": "status.influxdb", "data": status})
 
     async def check_hardware_status(self) -> None:
         """Check hardware connection and reconnect if necessary.
@@ -125,7 +131,7 @@ class StatusController(pydase.DataService):
             for name in library_devices - {s["display_name"] for s in status}
         ]
         self._hardware_status = status
-        emit_queue.put({"event": "status.hardware", "data": status})
+        self._emit_queue.put({"event": "status.hardware", "data": status})
 
     @task(autostart=True)
     async def _check_status(self) -> None:

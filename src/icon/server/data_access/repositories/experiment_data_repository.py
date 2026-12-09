@@ -14,7 +14,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import h5py  # type: ignore
 import numpy as np
@@ -44,10 +44,10 @@ from icon.server.data_access.repositories.job_run_repository import (
     ScheduledRun,
     scheduled_time_to_utc,
 )
-from icon.server.web_server.socketio_emit_queue import emit_queue
 
 if TYPE_CHECKING:
     from icon.config.config import Config
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 
 logger = logging.getLogger(__name__)
@@ -119,11 +119,12 @@ class ResultPaths:
     values stored then.
     """
 
-    def __init__(self, config: "Config") -> None:
+    def __init__(self, config: "Config", job_run_repository: JobRunRepository) -> None:
         cfg = config.get()
         self.results_dir = Path(cfg.data.results_dir).expanduser()
         self._config_path = config.path
         self._timezone = pytz.timezone(cfg.date.timezone)
+        self._job_run_repository = job_run_repository
 
     def require(self) -> Path:
         """Return the results directory, which must exist.
@@ -203,7 +204,7 @@ class ResultPaths:
             `result_path`).
         """
         return self._path_for(
-            JobRunRepository.get_scheduled_run_by_job_id(
+            self._job_run_repository.get_scheduled_run_by_job_id(
                 job_id=job_id, timezone=self._timezone
             )
         )
@@ -212,7 +213,7 @@ class ResultPaths:
         """Return the paths of the newest result files, newest first."""
         return [
             self._path_for(run)
-            for run in JobRunRepository.get_recent_scheduled_runs(
+            for run in self._job_run_repository.get_recent_scheduled_runs(
                 limit=MOST_RECENT_JOB_RUNS, timezone=self._timezone
             )
         ]
@@ -579,14 +580,17 @@ class ExperimentDataRepository:
     Initialization is required before any read/write operation is triggered.
     """
 
-    def __init__(self, paths: ResultPaths, timeout: float) -> None:
-        self._paths = paths
+    def __init__(
+        self,
+        paths: ResultPaths,
+        timeout: float,
+        job_repository: JobRepository,
+        emit_queue: "EmitQueue",
+    ) -> None:
+        self.paths = paths
         self.timeout = timeout
-
-    @classmethod
-    def from_config(cls, config: "Config") -> Self:
-        cfg = config.get()
-        return cls(ResultPaths(config), timeout=cfg.data.h5_open_timeout_seconds)
+        self._job_repository = job_repository
+        self.emit_queue = emit_queue
 
     def initialize_for_job_id(self, *, job_id: int) -> None:
         """Create the file in the day folder of the job's scheduled time.
@@ -598,8 +602,8 @@ class ExperimentDataRepository:
             ResultsDirectoryNotFoundError: The configured results directory does
                 not exist.
         """
-        self._paths.require()
-        h5_path = self._paths.by_job_id(job_id)
+        self.paths.require()
+        h5_path = self.paths.by_job_id(job_id)
         h5_path.parent.mkdir(exist_ok=True)
         with h5_open(
             h5_path,
@@ -635,8 +639,10 @@ class ExperimentDataRepository:
             local_parameter_timestamp: Optional timestamp for local parameters.
             parameters: Scan parameters.
         """
-        h5_path = self._paths.by_job_id(job_id)
-        job = JobRepository.get_job_by_id(job_id=job_id, load_experiment_source=True)
+        h5_path = self.paths.by_job_id(job_id)
+        job = self._job_repository.get_job_by_id(
+            job_id=job_id, load_experiment_source=True
+        )
 
         with h5_open(
             h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
@@ -657,7 +663,7 @@ class ExperimentDataRepository:
             "shot_channel_windows": "shot_channels",
             "vector_channel_windows": "vector_channels",
         }
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": f"experiment_{job_id}_metadata",
                 "data": [
@@ -690,7 +696,7 @@ class ExperimentDataRepository:
             job_id: Job identifier.
             data_point: Data point payload to append.
         """
-        h5_path = self._paths.by_job_id(job_id)
+        h5_path = self.paths.by_job_id(job_id)
 
         with h5_open(
             h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
@@ -701,7 +707,7 @@ class ExperimentDataRepository:
         if data_point.failed:
             return
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": f"experiment_{job_id}",
                 "data": asdict(data_point),
@@ -724,7 +730,7 @@ class ExperimentDataRepository:
             timestamp: ISO timestamp string.
             parameter_values: Mapping of parameter id to value.
         """
-        h5_path = self._paths.by_job_id(job_id)
+        h5_path = self.paths.by_job_id(job_id)
         parameter_updates = {}
         with h5_open(
             h5_path, HDF5FileMode.READ_WRITE_OR_FAIL, timeout=self.timeout
@@ -764,7 +770,7 @@ class ExperimentDataRepository:
                 job_id,
                 timestamp,
             )
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": f"experiment_params_{job_id}",
                 "data": {
@@ -803,7 +809,7 @@ class ExperimentDataRepository:
         Returns:
             Experiment data payload suitable for the API.
         """
-        h5_path = self._paths.by_job_id(job_id)
+        h5_path = self.paths.by_job_id(job_id)
 
         if not Path(h5_path).exists():
             logger.warning("The file %s does not exist.", h5_path)
@@ -841,11 +847,11 @@ class ExperimentDataRepository:
         """
         if job_id is not None:
             try:
-                paths = [self._paths.by_job_id(job_id)]
+                paths = [self.paths.by_job_id(job_id)]
             except NoResultFound:
                 return None
         else:
-            paths = self._paths.recent_paths()
+            paths = self.paths.recent_paths()
 
         for path in paths:
             if not path.is_file():

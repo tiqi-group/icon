@@ -24,19 +24,8 @@ from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.scan_parameter import (
     contains_realtime_parameter,
 )
-from icon.server.data_access.repositories.experiment_data_repository import (
-    ExperimentDataRepository,
-    ResultPaths,
-)
-from icon.server.data_access.repositories.job_repository import JobRepository
 from icon.server.data_access.repositories.job_run_repository import (
-    JobRunRepository,
-    job_run_cancelled_or_failed,
     run_cancelled_or_failed,
-    try_update_run_by_id,
-)
-from icon.server.data_access.repositories.parameters_repository import (
-    ParametersRepository,
 )
 from icon.server.fitting.auto_fit import try_auto_fit
 from icon.server.hardware_processing.task import HardwareProcessingTask
@@ -51,6 +40,16 @@ if TYPE_CHECKING:
     )
     from icon.server.data_access.models.sqlite.job import Job
     from icon.server.data_access.models.sqlite.job_run import JobRun
+    from icon.server.data_access.repositories.experiment_data_repository import (
+        ExperimentDataRepository,
+    )
+    from icon.server.data_access.repositories.job_repository import JobRepository
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
+    from icon.server.data_access.repositories.parameters_repository import (
+        ParametersRepository,
+    )
     from icon.server.pre_processing.task import PreProcessingTask
     from icon.server.shared_resource_manager import (
         ScanProgress,
@@ -198,6 +197,10 @@ class PreProcessingWorker(multiprocessing.Process):
         hardware_processing_queue: queue.PriorityQueue[HardwareProcessingTask],
         manager: SharedResourceManager,
         experiment_library_client: ExperimentLibraryClient,
+        parameters_repository: ParametersRepository,
+        job_repository: JobRepository,
+        job_run_repository: JobRunRepository,
+        experiment_data_repository: ExperimentDataRepository,
     ) -> None:
         super().__init__()
         self._queue = pre_processing_queue
@@ -216,16 +219,13 @@ class PreProcessingWorker(multiprocessing.Process):
         )
         self._experiment_library_client = experiment_library_client
         self._icon_config = config
-
-    def experiment_data_repo(self) -> ExperimentDataRepository:
-        return ExperimentDataRepository.from_config(self._icon_config)
+        self._parameters_repository = parameters_repository
+        self._job_repository = job_repository
+        self._job_run_repository = job_run_repository
+        self._experiment_data_repository = experiment_data_repository
 
     @handle_keyboard_interrupt(logger)
     def run(self) -> None:
-        ParametersRepository.initialize(
-            shared_parameters=self._manager.parameters_dict,
-            influx_config=self._icon_config.get().databases.influxdbv1,
-        )
         with self._experiment_library_client.isolated() as isolated_lib_client:
             logger.debug(
                 "Created isolated experiment library client: %s",
@@ -247,7 +247,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         "JobRun with id '%s' finished", pre_processing_task.job_run.id
                     )
 
-                    JobRunRepository.update_run_by_id(
+                    self._job_run_repository.update_run_by_id(
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.DONE,
                         only_if_status=(
@@ -256,17 +256,17 @@ class PreProcessingWorker(multiprocessing.Process):
                         ),
                     )
                     try_auto_fit(
-                        paths=ResultPaths(self._icon_config),
+                        experiment_data_repository=self._experiment_data_repository,
+                        job_repository=self._job_repository,
                         job_id=pre_processing_task.job.id,
                         experiment_source_id=pre_processing_task.job.experiment_source_id,
-                        timeout=self._icon_config.get().data.h5_open_timeout_seconds,
                     )
                 except Exception as e:
                     logger.exception(
                         "JobRun with id '%s' failed", pre_processing_task.job_run.id
                     )
 
-                    try_update_run_by_id(
+                    self._job_run_repository.try_update_run_by_id(
                         run_id=pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
                         log=str(e),
@@ -276,7 +276,7 @@ class PreProcessingWorker(multiprocessing.Process):
                         ),
                     )
                 finally:
-                    JobRepository.update_job_status(
+                    self._job_repository.update_job_status(
                         job_id=pre_processing_task.job.id, status=JobStatus.PROCESSED
                     )
 
@@ -287,7 +287,7 @@ class PreProcessingWorker(multiprocessing.Process):
     ) -> None:
         job = pre_processing_task.job
 
-        claimed = JobRunRepository.update_run_by_id(
+        claimed = self._job_run_repository.update_run_by_id(
             run_id=pre_processing_task.job_run.id,
             status=JobRunStatus.PROCESSING,
             only_if_status=(JobRunStatus.PENDING,),
@@ -295,7 +295,7 @@ class PreProcessingWorker(multiprocessing.Process):
         if claimed is None:
             return
 
-        self.experiment_data_repo().initialize_for_job_id(job_id=job.id)
+        self._experiment_data_repository.initialize_for_job_id(job_id=job.id)
 
         namespace = ExperimentIdentifier.from_str(job.experiment_source.experiment_id)
         # Clear the worker's parameter dict for the new job
@@ -323,7 +323,7 @@ class PreProcessingWorker(multiprocessing.Process):
             )
         )
 
-        self.experiment_data_repo().update_metadata_by_job_id(
+        self._experiment_data_repository.update_metadata_by_job_id(
             job_id=job.id,
             number_of_shots=job.number_of_shots,
             repetitions=job.repetitions,
@@ -356,7 +356,7 @@ class PreProcessingWorker(multiprocessing.Process):
             if snapshot:
                 return snapshot
 
-        return ParametersRepository.get_influxdb_parameters(before=before)
+        return self._parameters_repository.get_influxdb_parameters(before=before)
 
     def _update_parameter_dict(
         self,
@@ -387,14 +387,14 @@ class PreProcessingWorker(multiprocessing.Process):
 
         self._global_parameter_timestamp = datetime.now(timezone)
 
-        JobRunRepository.set_parameter_update_timestamp(
+        self._job_run_repository.set_parameter_update_timestamp(
             run_id=pre_processing_task.job_run.id,
             timestamp=self._global_parameter_timestamp,
         )
         if mode == ParamUpdateMode.ONLY_NEW_PARAMETERS:
             if new_parameters:
                 self._parameter_dict.update(new_parameters)
-            self.experiment_data_repo().write_parameter_update_by_job_id(
+            self._experiment_data_repository.write_parameter_update_by_job_id(
                 job_id=pre_processing_task.job.id,
                 timestamp=self._global_parameter_timestamp.isoformat(),
                 parameter_values=self._parameter_dict,
@@ -418,14 +418,14 @@ class PreProcessingWorker(multiprocessing.Process):
             ).items()
             if is_global_parameter(parameter_id)
         }
-        local_values = ParametersRepository.get_influxdb_parameters(
+        local_values = self._parameters_repository.get_influxdb_parameters(
             before=locals_before,
             namespace=str(namespace),
         )
 
         self._parameter_dict = {**self._parameter_dict, **global_values, **local_values}
 
-        self.experiment_data_repo().write_parameter_update_by_job_id(
+        self._experiment_data_repository.write_parameter_update_by_job_id(
             job_id=pre_processing_task.job.id,
             timestamp=self._global_parameter_timestamp.isoformat(),
             parameter_values=self._parameter_dict,
@@ -475,11 +475,13 @@ class PreProcessingWorker(multiprocessing.Process):
         Returns:
             The run as it was last read, so callers can reuse its status.
         """
-        job_run = JobRunRepository.get_run_by_job_id(job_id=pre_processing_task.job.id)
+        job_run = self._job_run_repository.get_run_by_job_id(
+            job_id=pre_processing_task.job.id
+        )
         while job_run.status == JobRunStatus.PAUSED:
             self._handle_parameter_updates(pre_processing_task, namespace=namespace)
             time.sleep(0.2)
-            job_run = JobRunRepository.get_run_by_job_id(
+            job_run = self._job_run_repository.get_run_by_job_id(
                 job_id=pre_processing_task.job.id
             )
         self._regenerate_outdated_jobs(client, namespace)
@@ -588,7 +590,7 @@ class PreProcessingWorker(multiprocessing.Process):
             )
             # A single fetch covers every check below: the run carries both the
             # current status (pause/cancel) and the parameter-update timestamp.
-            job_run = JobRunRepository.get_run_by_job_id(job_id=job.id)
+            job_run = self._job_run_repository.get_run_by_job_id(job_id=job.id)
             # Don't resubmit into a paused hardware worker: it would only divert the
             # task straight back, so we would regenerate it on every lap. Leave the
             # remaining tasks queued until the job resumes.
@@ -646,7 +648,7 @@ class PreProcessingWorker(multiprocessing.Process):
             if self._data_points_to_process.qsize() == 0:
                 self._data_points_to_process.put((next(realtime_scan_counter), {}))
             for index, data_point in consume_queue(self._data_points_to_process):
-                if job_run_cancelled_or_failed(
+                if self._job_run_repository.job_run_cancelled_or_failed(
                     job_id=pre_processing_task.job.id,
                 ):
                     return

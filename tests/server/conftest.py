@@ -16,31 +16,18 @@ from icon.server.data_access.models.sqlite import (
     Job,
     JobRun,
 )
-from icon.server.data_access.repositories import (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 
-_REPOSITORY_MODULES = (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
-
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlalchemy.engine.Engine]:
-    """A throwaway in-memory SQLite database wired into the repository modules.
+def database() -> Iterator[sqlalchemy.engine.Engine]:
+    """A throwaway in-memory SQLite database.
+
+    Repositories under test must be constructed with this engine.
 
     Yields:
         The engine, for seeding rows and asserting on stored state.
@@ -51,14 +38,16 @@ def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[sqlalchemy.engine.Engi
         poolclass=sqlalchemy.pool.StaticPool,
     )
     Base.metadata.create_all(engine)
-    for module in _REPOSITORY_MODULES:
-        monkeypatch.setattr(module, "engine", engine)
-        # Not every repository emits events.
-        monkeypatch.setattr(module, "emit_queue", MagicMock(), raising=False)
     try:
         yield engine
     finally:
         engine.dispose()
+
+
+@pytest.fixture
+def emit_queue() -> MagicMock:
+    """A queue stand-in repositories are constructed with in tests."""
+    return MagicMock()
 
 
 class SeedJob(Protocol):

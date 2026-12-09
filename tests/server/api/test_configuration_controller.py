@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock
+
 from icon.server.api.configuration_controller import (
     ConfigurationController,
     parse_config_key,
@@ -6,7 +8,7 @@ from tests.mock_config import mock_config
 
 
 def test_update_config_option() -> None:
-    controller = ConfigurationController(mock_config())
+    controller = ConfigurationController(mock_config(), emit_queue=MagicMock())
     original_port = controller.get_config()["server"]["port"]
     target_port = original_port + 1
     controller.update_config_option("server.port", target_port)

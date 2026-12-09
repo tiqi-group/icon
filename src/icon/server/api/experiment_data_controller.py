@@ -1,21 +1,22 @@
 import asyncio
 import json
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pydase
 
-from icon.config.config import Config
 from icon.server.data_access.repositories.experiment_data_repository import (
     DEFAULT_MAX_TRANSFER_BYTES,
     ExperimentDataRepository,
-    ResultPaths,
     delete_fit_result_by_job_id,
     write_fit_result_by_job_id,
 )
 from icon.server.fitting import run_curve_fit
-from icon.server.web_server.socketio_emit_queue import emit_queue
+
+if TYPE_CHECKING:
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
+
 
 __all__ = ["ExperimentDataController"]
 
@@ -26,12 +27,15 @@ class ExperimentDataController(pydase.DataService):
     Provides API methods to fetch experiment data associated with jobs.
     """
 
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self,
+        experiment_data_repository: ExperimentDataRepository,
+        *,
+        emit_queue: "EmitQueue",
+    ) -> None:
         super().__init__()
-        self._config = config
-
-    def experiment_data_repo(self) -> ExperimentDataRepository:
-        return ExperimentDataRepository.from_config(self._config)
+        self._experiment_data_repository = experiment_data_repository
+        self._emit_queue = emit_queue
 
     async def get_experiment_data_by_job_id(
         self,
@@ -67,7 +71,7 @@ class ExperimentDataController(pydase.DataService):
             instance.
         """
         result = await asyncio.to_thread(
-            self.experiment_data_repo().get_experiment_data_by_job_id,
+            self._experiment_data_repository.get_experiment_data_by_job_id,
             job_id=job_id,
             max_transfer_bytes=max_transfer_bytes,
             include_hardware_instructions=include_hardware_instructions,
@@ -100,7 +104,7 @@ class ExperimentDataController(pydase.DataService):
             stored for the requested scope.
         """
         return await asyncio.to_thread(
-            self.experiment_data_repo().get_hardware_instructions,
+            self._experiment_data_repository.get_hardware_instructions,
             job_id=job_id,
             index=index,
             device_id=device_id,
@@ -129,7 +133,7 @@ class ExperimentDataController(pydase.DataService):
             Serialised FitResult dict.
         """
         data = await asyncio.to_thread(
-            self.experiment_data_repo().get_experiment_data_by_job_id,
+            self._experiment_data_repository.get_experiment_data_by_job_id,
             job_id=job_id,
         )
 
@@ -174,12 +178,12 @@ class ExperimentDataController(pydase.DataService):
                 write_fit_result_by_job_id,
                 job_id=job_id,
                 fit_results=[(device_id, fit_result)],
-                paths=ResultPaths(self._config),
-                timeout=self._config.get().data.h5_open_timeout_seconds,
+                paths=self._experiment_data_repository.paths,
+                timeout=self._experiment_data_repository.timeout,
             )
 
         result_dict = asdict(fit_result)
-        emit_queue.put(
+        self._emit_queue.put(
             {
                 "event": f"experiment_fit_{job_id}",
                 "data": {"device_id": device_id, "fit_data": result_dict},
@@ -205,10 +209,10 @@ class ExperimentDataController(pydase.DataService):
             job_id=job_id,
             device_id=device_id,
             result_channel=result_channel,
-            paths=ResultPaths(self._config),
-            timeout=self._config.get().data.h5_open_timeout_seconds,
+            paths=self._experiment_data_repository.paths,
+            timeout=self._experiment_data_repository.timeout,
         )
-        emit_queue.put(
+        self._emit_queue.put(
             {
                 "event": f"experiment_fit_{job_id}",
                 "data": {

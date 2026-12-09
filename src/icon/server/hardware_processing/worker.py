@@ -23,11 +23,6 @@ from icon.server.data_access.models.enums import DeviceStatus, JobRunStatus
 from icon.server.data_access.models.sqlite.scan_parameter import (
     contains_realtime_parameter,
 )
-from icon.server.data_access.repositories.device_repository import DeviceRepository
-from icon.server.data_access.repositories.job_run_repository import (
-    JobRunRepository,
-    try_update_run_by_id,
-)
 from icon.server.hardware_processing.hardware_controller import HardwareController
 from icon.server.hardware_processing.utils import extract_hardware_error_message
 from icon.server.post_processing.task import PostProcessingTask
@@ -40,6 +35,12 @@ if TYPE_CHECKING:
     from icon.config.config import Config
     from icon.server.data_access.experiment_data import DatabaseValueType
     from icon.server.data_access.models.sqlite.device import Device
+    from icon.server.data_access.repositories.device_repository import (
+        DeviceRepository,
+    )
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
     from icon.server.hardware_processing.devices import Devices, Hardware
     from icon.server.hardware_processing.task import HardwareProcessingTask
     from icon.server.shared_resource_manager import SharedResourceManager
@@ -151,6 +152,8 @@ class HardwareProcessingWorker(multiprocessing.Process):
         manager: SharedResourceManager,
         devices: Devices,
         config: Config,
+        device_repository: DeviceRepository,
+        job_run_repository: JobRunRepository,
     ) -> None:
         super().__init__()
         self._queue = hardware_processing_queue
@@ -163,6 +166,8 @@ class HardwareProcessingWorker(multiprocessing.Process):
         self._icon_config = config
 
         self._devices = devices
+        self._device_repository = device_repository
+        self._job_run_repository = job_run_repository
 
     def _start_delay(self, device_index: int, num_devices: int) -> float:
         """Returns the delay to apply before starting a device.
@@ -257,7 +262,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
             if device_name is None:
                 continue
 
-            device = DeviceRepository.get_device_by_name(name=device_name)
+            device = self._device_repository.get_device_by_name(name=device_name)
 
             if not device.status == DeviceStatus.ENABLED:
                 raise RuntimeError(
@@ -347,7 +352,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
             device.name: pydase.Client(
                 url=device.url, block_until_connected=False, auto_update_proxy=False
             )
-            for device in DeviceRepository.get_devices_by_status(
+            for device in self._device_repository.get_devices_by_status(
                 status=DeviceStatus.ENABLED
             )
         }
@@ -357,7 +362,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
 
             # One fetch covers both checks: the run carries the current status
             # (cancel/pause) and the parameter-update timestamp.
-            job_run = JobRunRepository.get_run_by_job_id(
+            job_run = self._job_run_repository.get_run_by_job_id(
                 job_id=task.pre_processing_task.job.id,
             )
             if job_run.status in (JobRunStatus.CANCELLED, JobRunStatus.FAILED):
@@ -414,7 +419,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
                     )
 
                     # Keep the status of runs cancelled in the meantime.
-                    try_update_run_by_id(
+                    self._job_run_repository.try_update_run_by_id(
                         run_id=task.pre_processing_task.job_run.id,
                         status=JobRunStatus.FAILED,
                         log=err_msgs,
@@ -425,7 +430,7 @@ class HardwareProcessingWorker(multiprocessing.Process):
                     "Terminating job run %s due to error in hardware worker",
                     task.pre_processing_task.job_run.id,
                 )
-                try_update_run_by_id(
+                self._job_run_repository.try_update_run_by_id(
                     run_id=task.pre_processing_task.job_run.id,
                     status=JobRunStatus.FAILED,
                     log=str(e),

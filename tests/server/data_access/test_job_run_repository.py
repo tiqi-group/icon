@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from unittest.mock import MagicMock
 
 import pytest
 import pytz
@@ -38,6 +39,7 @@ def test_scheduled_time_to_utc(scheduled_time: datetime, expected: datetime) -> 
 
 def test_scheduled_runs_are_read_back_in_utc(
     database: sqlalchemy.engine.Engine,
+    emit_queue: MagicMock,
 ) -> None:
     # Created like `dispatch_job` does; SQLite keeps only the Zurich wall-clock time.
     scheduled_time = ZURICH.localize(datetime(2026, 3, 25, 0, 30, 0, 123456))  # noqa: DTZ001
@@ -61,11 +63,7 @@ def test_scheduled_runs_are_read_back_in_utc(
     expected = ScheduledRun(
         datetime(2026, 3, 24, 23, 30, 0, 123456, tzinfo=UTC), "mod.Ramsey (Ramsey)"
     )
-    assert (
-        JobRunRepository.get_scheduled_run_by_job_id(job_id=job_id, timezone=ZURICH)
-        == expected
-    )
-    assert JobRunRepository.get_recent_scheduled_runs(limit=1, timezone=ZURICH) == [
-        expected
-    ]
-    assert JobRunRepository.get_scheduled_runs(ZURICH) == [expected]
+    repo = JobRunRepository(engine=database, emit_queue=emit_queue)
+    assert repo.get_scheduled_run_by_job_id(job_id=job_id, timezone=ZURICH) == expected
+    assert repo.get_recent_scheduled_runs(limit=1, timezone=ZURICH) == [expected]
+    assert repo.get_scheduled_runs(ZURICH) == [expected]

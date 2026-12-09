@@ -100,6 +100,10 @@ def _make_worker() -> tuple[PreProcessingWorker, queue.PriorityQueue[Any]]:
             ScanProgress=ScanProgress,
         ),
         experiment_library_client=MagicMock(),
+        parameters_repository=MagicMock(),
+        job_repository=MagicMock(),
+        job_run_repository=MagicMock(),
+        experiment_data_repository=MagicMock(),
     )
     worker._scan_progress.start(RUN_ID)
     return worker, hw_queue
@@ -120,9 +124,9 @@ def _run_regenerate(worker: PreProcessingWorker, status: JobRunStatus) -> MagicM
             "icon.server.pre_processing.worker.create_hardware_instructions",
             return_value=b"REGENERATED",
         ) as generate,
-        patch("icon.server.pre_processing.worker.JobRunRepository") as repo,
     ):
-        repo.get_run_by_job_id.return_value = _run_mock(status)
+        job_run_repository = cast("Any", worker._job_run_repository)
+        job_run_repository.get_run_by_job_id.return_value = _run_mock(status)
         worker._regenerate_outdated_jobs(
             client=cast("Any", object()),
             namespace=cast("Any", object()),

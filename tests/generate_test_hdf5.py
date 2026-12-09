@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import multiprocessing
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -30,17 +31,26 @@ import sqlalchemy
 import sqlalchemy.orm
 
 from icon.config.config import Config
-from icon.server.data_access.db_context.sqlite import engine
+from icon.server.data_access.db_context.sqlite import create_engine
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
 from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.models.sqlite.job_run import JobRun
 from icon.server.data_access.models.sqlite.scan_parameter import ScanParameter
-from icon.server.data_access.repositories.experiment_data_repository import ResultPaths
+from icon.server.data_access.repositories.experiment_data_repository import (
+    ResultPaths,
+)
+from icon.server.data_access.repositories.job_run_repository import JobRunRepository
 
 logger = logging.getLogger(__name__)
 
 config = Config()
+engine = create_engine(config)
+
+
+def _job_run_repository() -> JobRunRepository:
+    return JobRunRepository(engine=engine, emit_queue=multiprocessing.Queue())
+
 
 # ---------------------------------------------------------------------------
 # Shared experiment source — reused across all generated jobs
@@ -108,7 +118,7 @@ def _hdf5_path(job_id: int) -> str:
     Asks the server for the path rather than rebuilding it, since the scheduled
     time read back from SQLite differs from the one inserted (no time zone).
     """
-    paths = ResultPaths(config)
+    paths = ResultPaths(config, _job_run_repository())
     paths.ensure()
     path = paths.by_job_id(job_id)
     path.parent.mkdir(exist_ok=True)

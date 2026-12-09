@@ -18,9 +18,6 @@ from icon.server.api.parameters_controller import ParametersController
 from icon.server.api.scans_controller import ScansController
 from icon.server.api.scheduler_controller import SchedulerController
 from icon.server.api.status_controller import StatusController
-from icon.server.data_access.repositories.parameters_repository import (
-    ParametersRepository,
-)
 
 if TYPE_CHECKING:
     import multiprocessing
@@ -29,8 +26,28 @@ if TYPE_CHECKING:
     from icon.server.data_access.reconfigurable_experiment_library_client import (
         ReconfigurableExperimentLibraryClient,
     )
+    from icon.server.data_access.repositories.device_repository import (
+        DeviceRepository,
+    )
+    from icon.server.data_access.repositories.experiment_data_repository import (
+        ExperimentDataRepository,
+    )
+    from icon.server.data_access.repositories.experiment_source_repository import (
+        ExperimentSourceRepository,
+    )
+    from icon.server.data_access.repositories.job_repository import JobRepository
+    from icon.server.data_access.repositories.job_run_repository import (
+        JobRunRepository,
+    )
+    from icon.server.data_access.repositories.job_transactions import (
+        JobTransactions,
+    )
+    from icon.server.data_access.repositories.parameters_repository import (
+        ParametersRepository,
+    )
     from icon.server.hardware_processing.devices import Devices
     from icon.server.utils.types import UpdateQueue
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +72,14 @@ class APIService(pydase.DataService):
         pre_processing_event_queues: list[multiprocessing.Queue[UpdateQueue]],
         experiment_library_client: ReconfigurableExperimentLibraryClient,
         devices: Devices,
+        parameters_repository: ParametersRepository,
+        job_repository: JobRepository,
+        job_run_repository: JobRunRepository,
+        device_repository: DeviceRepository,
+        experiment_data_repository: ExperimentDataRepository,
+        job_transactions: JobTransactions,
+        experiment_source_repository: ExperimentSourceRepository,
+        emit_queue: EmitQueue,
     ) -> None:
         """Create a new APIService.
 
@@ -64,26 +89,52 @@ class APIService(pydase.DataService):
             pre-processing workers.
         experiment_library_client: Client for an experiment library
         devices: Controllers for the hardware devices
+        parameters_repository: Repository for shared parameter state and InfluxDB.
+        job_repository: Repository for `Job` entities.
+        job_run_repository: Repository for `JobRun` entities.
+        device_repository: Repository for `Device` entities.
+        experiment_data_repository: Repository for stored experiment data.
+        job_transactions: Transactions spanning `Job` and `JobRun` rows.
+        experiment_source_repository: Repository for `ExperimentSource` entities.
+        emit_queue: Queue the Socket.IO events are put on.
         """
         super().__init__()
 
-        status = StatusController(config, devices, experiment_library_client)
+        self._parameters_repository = parameters_repository
+        status = StatusController(
+            config, devices, experiment_library_client, emit_queue=emit_queue
+        )
 
-        self.devices = DevicesController(config)
+        self.devices = DevicesController(config, device_repository)
         """Controller for managing external pydase-based devices."""
-        self.parameters = ParametersController(config)
+        self.parameters = ParametersController(
+            config,
+            parameters_repository=parameters_repository,
+            emit_queue=emit_queue,
+        )
         """Controller for parameter metadata and shared parameter values."""
         self.scheduler = SchedulerController(
             config,
             devices_controller=self.devices,
             parameters_controller=self.parameters,
+            job_repository=job_repository,
+            job_run_repository=job_run_repository,
+            device_repository=device_repository,
+            parameters_repository=parameters_repository,
+            job_transactions=job_transactions,
+            experiment_source_repository=experiment_source_repository,
         )
         """Controller to submit, inspect, and cancel scheduled jobs."""
-        self.experiments = ExperimentsController()
+        self.experiments = ExperimentsController(emit_queue=emit_queue)
         """Controller for experiment metadata."""
-        self.config = ConfigurationController(config, on_update=status.request_refresh)
+        self.config = ConfigurationController(
+            config, on_update=status.request_refresh, emit_queue=emit_queue
+        )
         """Controller for managing and updating the application's configuration."""
-        self.data = ExperimentDataController(config)
+        self.data = ExperimentDataController(
+            experiment_data_repository=experiment_data_repository,
+            emit_queue=emit_queue,
+        )
         """Controller for accessing stored experiment data."""
         self.scans = ScansController(
             pre_processing_update_queues=pre_processing_event_queues
@@ -140,7 +191,7 @@ class APIService(pydase.DataService):
     @task(autostart=True)
     async def _initialise_parameters_repository_task(self) -> None:
         """Periodically attempts to initialise the ParametersRepository until successful."""
-        while not ParametersRepository.initialised:
+        while not self._parameters_repository.initialised:
             try:
                 self.parameters.initialise_parameters_repository()
             except (

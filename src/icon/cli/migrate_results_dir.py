@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -9,6 +10,7 @@ import pytz
 from sqlalchemy.exc import SQLAlchemyError
 
 from icon.config.config import Config
+from icon.server.data_access.db_context.sqlite import create_engine
 from icon.server.data_access.repositories.experiment_data_repository import (
     ResultPaths,
     ResultsDirectoryNotFoundError,
@@ -54,6 +56,7 @@ class _MigrationError(Exception):
 
 def _plan(
     config: Config,
+    job_run_repository: JobRunRepository,
     results_dir: Path,
     timezone: pytz.BaseTzInfo,
 ) -> list[tuple[Path, Path]]:
@@ -61,6 +64,7 @@ def _plan(
 
     Args:
         config: ICON configuration, for the job database location.
+        job_run_repository: Repository for querying the runs in the job database.
         results_dir: Directory holding the flat result files.
         timezone: Time zone the flat result file names were created in.
 
@@ -74,7 +78,7 @@ def _plan(
 
     database = config.get().databases.sqlite.file
     try:
-        runs = JobRunRepository.get_scheduled_runs(timezone)
+        runs = job_run_repository.get_scheduled_runs(timezone)
     except SQLAlchemyError as exc:
         raise _MigrationError(
             f"Cannot read the job database {database!r}: {exc}"
@@ -130,9 +134,13 @@ def _move_files(moves: list[tuple[Path, Path]], results_dir: Path) -> int:
 
 def run_migration(config: Config, *, dry_run: bool, yes: bool) -> int:
     timezone = pytz.timezone(config.get().date.timezone)
+    job_run_repository = JobRunRepository(
+        engine=create_engine(config),
+        emit_queue=multiprocessing.Queue(),
+    )
     try:
-        results_dir = ResultPaths(config).require()
-        plan = _plan(config, results_dir, timezone)
+        results_dir = ResultPaths(config, job_run_repository).require()
+        plan = _plan(config, job_run_repository, results_dir, timezone)
     except (ResultsDirectoryNotFoundError, _MigrationError) as exc:
         logger.error("%s", exc)  # noqa: TRY400
         return 1

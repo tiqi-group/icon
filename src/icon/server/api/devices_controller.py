@@ -14,7 +14,9 @@ from icon.serialization.serializer import dump
 from icon.server.api.models.device_dict import DeviceDict
 from icon.server.data_access.models.enums import DeviceStatus
 from icon.server.data_access.models.sqlite.device import Device
-from icon.server.data_access.repositories.device_repository import DeviceRepository
+from icon.server.data_access.repositories.device_repository import (
+    DeviceRepository,
+)
 from icon.server.data_access.sqlalchemy_dict_encoder import SQLAlchemyDictEncoder
 from icon.server.utils.pydase_client import client_call_with_timeout
 from icon.server.utils.scannable_device_parameters import get_scannable_params_list
@@ -41,9 +43,10 @@ class DevicesController(pydase.DataService):
     for integration with ICON scans.
     """
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, device_repository: DeviceRepository) -> None:
         super().__init__()
         self._config = config
+        self._device_repository = device_repository
         self._devices: dict[str, pydase.Client] = {}
         self.device_proxies: dict[str, ProxyClass] = {}
         """Live pydase proxies keyed by device name."""
@@ -74,7 +77,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The `Device` SQLAlchemy model.
         """
-        device = DeviceRepository.add_device(
+        device = self._device_repository.add_device(
             device=Device(
                 name=name,
                 url=url,
@@ -121,7 +124,7 @@ class DevicesController(pydase.DataService):
         Returns:
             The updated `Device` model.
         """
-        device = DeviceRepository.update_device(
+        device = self._device_repository.update_device(
             name=name,
             url=url,
             status=DeviceStatus(status) if status is not None else None,
@@ -265,7 +268,7 @@ class DevicesController(pydase.DataService):
             device.name: SQLAlchemyDictEncoder(
                 pytz.timezone(self._config.get().date.timezone)
             ).encode(device)
-            for device in DeviceRepository.get_devices_by_status(status=status)
+            for device in self._device_repository.get_devices_by_status(status=status)
         }
 
         for name, value in device_dict.items():
@@ -289,7 +292,9 @@ class DevicesController(pydase.DataService):
         Fetches ENABLED devices from SQLite and creates non-blocking pydase clients and
         proxies for each of them.
         """
-        devices = DeviceRepository.get_devices_by_status(status=DeviceStatus.ENABLED)
+        devices = self._device_repository.get_devices_by_status(
+            status=DeviceStatus.ENABLED
+        )
 
         for device in devices:
             client = pydase.Client(
