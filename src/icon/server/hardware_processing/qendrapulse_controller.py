@@ -19,7 +19,6 @@ from qendra.device_client import (
     RPCError,
     RPCResponseError,
     TaskAbortedError,
-    UpdateState,
 )
 from qendra.device_client.config import DEFAULT_CALL_TIMEOUT
 from qendra.device_client.sync import SyncWrapper
@@ -48,13 +47,6 @@ Guards against implausible sequence times.
 """
 
 
-# *** Event loop
-#
-# The device client is asyncio, while the Hardware Controllers are called from the threads
-# of the hardware worker and the status checks. Each controller therefore runs its client
-# on the event loop of a SyncWrapper, in a daemon thread of its own.
-
-
 def _close(sync: SyncWrapper[PulseClient]) -> None:
     """Disconnect the client of a dropped controller and shut its event loop down."""
     try:
@@ -80,13 +72,13 @@ def _close_soon(sync: SyncWrapper[PulseClient]) -> None:
 class QendraPulseController(HardwareController):
     """Qendra Pulse Hardware Controller using the experiment API of the device.
 
-    A sequence runs as in a task: :meth:`send` loads it into the sequence slot of the device,
+    A sequence runs in a task: :meth:`send` loads it into the sequence store of the device,
     :meth:`run` starts a task with it and :meth:`receive` waits for the task to finish, which
     the device notifies with its results. The device stays responsive while the task runs,
     so it can be aborted.
 
-    The client runs on the event loop of a :class:`~qendra.device_client.sync.SyncWrapper`
-    of its own. Dropping the controller closes the connection and stops the event loop.
+    The client runs on the event loop of a :class:`~qendra.device_client.sync.SyncWrapper`.
+    Dropping the controller closes the connection and stops the event loop.
     """
 
     def __init__(
@@ -117,9 +109,7 @@ class QendraPulseController(HardwareController):
         self._task_timeout_margin = task_timeout_margin
         self._task_timeout = task_timeout_margin
         self._sequence_id: str | None = None
-        """The sequence :meth:`send` loaded, which :meth:`run` takes."""
         self._task: ExperimentTask | None = None
-        """The task :meth:`run` started, which :meth:`receive` takes."""
         self._device_id: str | None = None
         self._channel_layout = ChannelLayout()
 
@@ -129,7 +119,7 @@ class QendraPulseController(HardwareController):
         self._sync.run(self._connect())
 
     async def _connect(self) -> None:
-        """Connect, register the session, confirm a firmware update and query the device id.
+        """Connect, register the session, and query the device id.
 
         Logs and returns if the device cannot be reached; see :attr:`connected`.
         """
