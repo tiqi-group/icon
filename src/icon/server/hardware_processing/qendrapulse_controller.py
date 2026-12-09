@@ -42,7 +42,7 @@ SEQUENCE_TIME_FACTOR: Final = 1.5
 """Factor on the time the shots of a task take, to allow for the overhead per shot."""
 
 MAX_SHOT_TIME: Final = 60.0
-"""Seconds a shot may last at most; :meth:`RFSoCController.send` refuses longer sequences.
+"""Seconds a shot may last at most; :meth:`QendraPulseController.send` refuses longer sequences.
 
 Guards against implausible sequence times.
 """
@@ -77,8 +77,8 @@ def _close_soon(sync: SyncWrapper[PulseClient]) -> None:
     ).start()
 
 
-class RFSoCController(HardwareController):
-    """Qendra Pulse (ZCU216 RFSoC) Hardware Controller using the experiment API of the device.
+class QendraPulseController(HardwareController):
+    """Qendra Pulse Hardware Controller using the experiment API of the device.
 
     A sequence runs as in a task: :meth:`send` loads it into the sequence slot of the device,
     :meth:`run` starts a task with it and :meth:`receive` waits for the task to finish, which
@@ -160,7 +160,6 @@ class RFSoCController(HardwareController):
                 "Could not register the session on %s: %s", self.display_name, e
             )
 
-
     def _ensure_connected(self) -> None:
         if not self.connected:
             self.connect()
@@ -176,7 +175,7 @@ class RFSoCController(HardwareController):
     @property
     def display_name(self) -> str:
         """Representative name which also must be available when the device is not reachable."""
-        return f"RFSoC@{self._client.hostname}:{self._client.port}"
+        return f"QendraPulse@{self._client.hostname}:{self._client.port}"
 
     def query_device_id(self) -> str | None:
         return self._device_id

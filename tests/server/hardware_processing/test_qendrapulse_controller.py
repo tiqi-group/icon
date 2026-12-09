@@ -1,4 +1,4 @@
-"""Tests for the RFSoC (Qendra Pulse) controller against a fake device."""
+"""Tests for the Qendra Pulse controller against a fake device."""
 
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ from qendra.device_client import (
 
 from icon.server.data_access.experiment_data import Readouts
 from icon.server.hardware_processing.hardware_controller import StatusFlag
-from icon.server.hardware_processing.rfsoc_controller import (
+from icon.server.hardware_processing.qendrapulse_controller import (
     CLIENT_NAME,
     MAX_SHOT_TIME,
     ChannelLayout,
-    RFSoCController,
+    QendraPulseController,
     _decode_header,
     _shots_time,
     to_zedboard_readouts,
@@ -295,8 +295,8 @@ def device() -> Iterator[FakeDevice]:
 
 def make_controller(
     device: FakeDevice, task_timeout_margin: float = 5, timeout: float = 2
-) -> RFSoCController:
-    return RFSoCController(
+) -> QendraPulseController:
+    return QendraPulseController(
         host="127.0.0.1",
         port=device.port,
         timeout=timeout,
@@ -305,7 +305,7 @@ def make_controller(
 
 
 @pytest.fixture
-def controller(device: FakeDevice) -> RFSoCController:
+def controller(device: FakeDevice) -> QendraPulseController:
     return make_controller(device)
 
 
@@ -317,7 +317,7 @@ def controller(device: FakeDevice) -> RFSoCController:
     ],
 )
 def test_task_round_trip(
-    device: FakeDevice, controller: RFSoCController, sequence: str
+    device: FakeDevice, controller: QendraPulseController, sequence: str
 ) -> None:
     controller.connect()
     assert controller.query_device_id() == DEVICE_ID
@@ -335,7 +335,7 @@ def test_task_round_trip(
 
 
 def test_sequence_id_is_the_hash_of_the_sequence(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     controller.connect()
     # The same sequence on consecutive data points reuses its id
@@ -350,7 +350,7 @@ def test_sequence_id_is_the_hash_of_the_sequence(
 
 def test_connect_rejects_incompatible_firmware(
     device: FakeDevice,
-    controller: RFSoCController,
+    controller: QendraPulseController,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     device.api_version["major"] += 1
@@ -362,28 +362,28 @@ def test_connect_rejects_incompatible_firmware(
     assert "incompatible" in caplog.text
 
 
-def test_status_reports_health(controller: RFSoCController) -> None:
+def test_status_reports_health(controller: QendraPulseController) -> None:
     controller.connect()
     assert controller.status() == (StatusFlag.SUCCESS, "OK", HEALTH)
 
 
-def test_status_when_disconnected(controller: RFSoCController) -> None:
+def test_status_when_disconnected(controller: QendraPulseController) -> None:
     flag, message, data = controller.status()
     assert flag is StatusFlag.UNKNOWN
     assert "not connected" in message
     assert data is None
 
 
-def test_connect_confirms_trial_firmware(
-    device: FakeDevice, controller: RFSoCController
+def test_connect_leaves_trial_firmware_unconfirmed(
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     device.update_state = "trial"
     controller.connect()
-    assert device.update_state == "done"
+    assert device.update_state == "trial"
 
 
 def test_connect_registers_session(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     controller.connect()
     assert device.sessions == [CLIENT_NAME]
@@ -393,7 +393,7 @@ def test_connect_registers_session(
 
 
 def test_connect_without_session_api(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     device.sessions_supported = False
     controller.connect()
@@ -401,7 +401,7 @@ def test_connect_without_session_api(
     assert controller.query_device_id() == DEVICE_ID
 
 
-def test_get_device_info(controller: RFSoCController) -> None:
+def test_get_device_info(controller: QendraPulseController) -> None:
     controller.connect()
     info = controller._sync.run(controller._client.get_device_info())
     assert info.board_model == "ZCU216"
@@ -418,7 +418,7 @@ def test_parse_unexpected_device_info(info: Any) -> None:
 
 @pytest.mark.parametrize("running", [False, True], ids=["sequence", "task"])
 def test_send_removes_leftover(
-    device: FakeDevice, controller: RFSoCController, *, running: bool
+    device: FakeDevice, controller: QendraPulseController, *, running: bool
 ) -> None:
     device.load("leftover", running=running)
     device.task_duration = None
@@ -426,9 +426,8 @@ def test_send_removes_leftover(
     controller.send(SEQUENCE)
     assert device.slot is Slot.SETUP
     assert device.sequence_id != "leftover"
-    assert device.methods[-5:] == [
+    assert device.methods[-4:] == [
         "exp.loadSequence",
-        "exp.listSequences",
         "exp.abortAllTasks",
         "exp.deleteAllSequences",
         "exp.loadSequence",
@@ -436,7 +435,7 @@ def test_send_removes_leftover(
 
 
 def test_send_replaces_sequence_that_was_not_run(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     """The worker runs no device of a data point if sending to one of them failed."""
     controller.connect()
@@ -448,20 +447,25 @@ def test_send_replaces_sequence_that_was_not_run(
 
 
 def test_send_fails_on_rejected_sequence(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     device.load_error = "Number of shots set to 0, no experiment will be executed!"
     controller.connect()
     with pytest.raises(RPCResponseError, match="Number of shots set to 0"):
         controller.send(SEQUENCE)
-    # Nothing to remove
-    assert device.methods[-2:] == ["exp.loadSequence", "exp.listSequences"]
+    # The rejected load is retried once after clearing the device
+    assert device.methods[-4:] == [
+        "exp.loadSequence",
+        "exp.abortAllTasks",
+        "exp.deleteAllSequences",
+        "exp.loadSequence",
+    ]
     with pytest.raises(DeviceError, match="no sequence was loaded"):
         controller.run()
 
 
 def test_receive_ignores_notification_of_leftover_task(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     device.load("leftover", running=True)
     device.task_duration = None
@@ -517,7 +521,7 @@ def test_shots_time_allows_the_maximum_time_per_shot() -> None:
 
 
 def test_send_refuses_too_long_shots(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     controller.connect()
     controller.send(SEQUENCE)
@@ -534,7 +538,7 @@ def test_send_refuses_too_long_shots(
 
 def test_receive_fails_on_aborted_task(
     device: FakeDevice,
-    controller: RFSoCController,
+    controller: QendraPulseController,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     device.task_end = TaskStatus.ABORTED
@@ -551,7 +555,7 @@ def test_receive_fails_on_aborted_task(
 
 def test_receive_logs_errors_of_finished_task(
     device: FakeDevice,
-    controller: RFSoCController,
+    controller: QendraPulseController,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     device.task_log = "Shot 1 failed and was repeated"
@@ -596,7 +600,7 @@ def test_run_returns_once_the_task_started(device: FakeDevice) -> None:
 
 
 def test_run_fails_if_the_device_does_not_start_the_task(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     controller.connect()
     controller.send(SEQUENCE)
@@ -607,7 +611,7 @@ def test_run_fails_if_the_device_does_not_start_the_task(
         controller.receive()
 
 
-def test_receive_without_run(controller: RFSoCController) -> None:
+def test_receive_without_run(controller: QendraPulseController) -> None:
     controller.connect()
     controller.send(SEQUENCE)
     with pytest.raises(DeviceError, match="no task was started"):
@@ -630,7 +634,7 @@ def test_dropped_controller_disconnects(device: FakeDevice) -> None:
 
 
 def test_close_on_the_event_loop_thread(
-    device: FakeDevice, controller: RFSoCController
+    device: FakeDevice, controller: QendraPulseController
 ) -> None:
     """The last reference to a controller can go on any thread, also its event loop's."""
     controller.connect()
@@ -651,7 +655,7 @@ def test_close_on_the_event_loop_thread(
 def test_query_device_id_when_unreachable() -> None:
     with socket.create_server(("127.0.0.1", 0)) as server:
         port = server.getsockname()[1]
-    controller = RFSoCController(host="127.0.0.1", port=port)
+    controller = QendraPulseController(host="127.0.0.1", port=port)
     controller.connect()
     assert controller.query_device_id() is None
 
