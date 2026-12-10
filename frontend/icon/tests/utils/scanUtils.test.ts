@@ -6,6 +6,7 @@ import {
   refreshSpanCenterParameters,
   getScanParameterBounds,
   getScanParameterDisplayName,
+  getParameterBoundsById,
   clampToBounds,
   getScanParameterOptions,
   getScanParameterSearchOptions,
@@ -143,6 +144,30 @@ describe("scanUtils: getScanParameterBounds / getScanParameterDisplayName", () =
       expect(getScanParameterBounds(p, groups)).toEqual({ min: null, max: null });
       expect(getScanParameterDisplayName(p, groups)).toBe(p.id);
     }
+  });
+});
+
+describe("scanUtils: getParameterBoundsById", () => {
+  const meta = (min: number | null, max: number | null): ParameterMetadata => ({
+    display_name: "p",
+    unit: "",
+    default_value: 0,
+    min_value: min,
+    max_value: max,
+  });
+  const groups = {
+    "A (g1)": { other: meta(0, 1) },
+    "B (g2)": { p1: meta(-5, 5), p2: meta(null, 3) },
+  };
+
+  it("finds the parameter in any display group", () => {
+    expect(getParameterBoundsById("p1", groups)).toEqual({ min: -5, max: 5 });
+    expect(getParameterBoundsById("p2", groups)).toEqual({ min: null, max: 3 });
+  });
+
+  it("has no bounds for an unknown parameter", () => {
+    expect(getParameterBoundsById("missing", groups)).toEqual({ min: null, max: null });
+    expect(getParameterBoundsById("p1", {})).toEqual({ min: null, max: null });
   });
 });
 

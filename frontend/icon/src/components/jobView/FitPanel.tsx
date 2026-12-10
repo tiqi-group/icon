@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import {
   Button,
   Card,
@@ -26,11 +26,14 @@ import { ExperimentData, FitResult } from "../../types/ExperimentData";
 import { ScanParameter } from "../../types/ScanParameter";
 import { runMethod } from "../../socket";
 import { useBrowserSetting } from "../../hooks/useBrowserSetting";
+import { ParameterDisplayGroupsContext } from "../../contexts/ParameterDisplayGroupsContext";
 import {
   FIT_DEFAULT_UPDATE_PARAM,
   FIT_PARAM_NAMES,
   FIT_TYPES,
 } from "../../utils/fitFunctions";
+import { numberValid } from "../../utils/numberValid";
+import { getParameterBoundsById } from "../../utils/scanUtils";
 
 const DEFAULT_FUNC_TYPE = "lorentzian";
 
@@ -76,6 +79,29 @@ export default function FitPanel({
 
   const [updateParamId, setUpdateParamId] = useState<string>("");
   const [updateValue, setUpdateValue] = useState<string>("");
+
+  // Validate the update value like the Parameters page does: a complete number
+  // within the parameter's min/max bounds, or nothing is sent.
+  const { parameterDisplayGroups } = useContext(ParameterDisplayGroupsContext);
+  const updateBounds = getParameterBoundsById(updateParamId, parameterDisplayGroups);
+  const updateValueIsNumber = numberValid(
+    updateValue,
+    Number.NEGATIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  );
+  const updateValueValid = numberValid(
+    updateValue,
+    updateBounds.min ?? Number.NEGATIVE_INFINITY,
+    updateBounds.max ?? Number.POSITIVE_INFINITY,
+  );
+  const updateValueError = updateValue !== "" && !updateValueValid;
+  const updateErrorText = !updateValueIsNumber
+    ? "Not a valid number"
+    : updateBounds.min !== null && updateBounds.max !== null
+      ? `Allowed: ${updateBounds.min} to ${updateBounds.max}`
+      : updateBounds.min !== null
+        ? `Allowed: ≥ ${updateBounds.min}`
+        : `Allowed: ≤ ${updateBounds.max}`;
 
   // Reset form state when switching jobs
   useEffect(() => {
@@ -155,7 +181,7 @@ export default function FitPanel({
   };
 
   const handleUpdateParameter = () => {
-    if (!updateParamId || updateValue === "") return;
+    if (!updateParamId || !updateValueValid) return;
     const displayName =
       ordinaryScanParams.find((sp) => sp.variable_id === updateParamId)?.name ??
       updateParamId;
@@ -356,6 +382,16 @@ export default function FitPanel({
                       fullWidth
                       value={updateValue}
                       onChange={(e) => setUpdateValue(e.target.value)}
+                      error={updateValueError}
+                      helperText={updateValueError ? updateErrorText : undefined}
+                      slotProps={{
+                        input: {
+                          inputProps: {
+                            min: updateBounds.min ?? undefined,
+                            max: updateBounds.max ?? undefined,
+                          },
+                        },
+                      }}
                     />
                   </Grid>
                   <Grid size={{ xs: 3 }}>
@@ -363,7 +399,7 @@ export default function FitPanel({
                       variant="outlined"
                       size="small"
                       onClick={handleUpdateParameter}
-                      disabled={!updateParamId || updateValue === ""}
+                      disabled={!updateParamId || !updateValueValid}
                     >
                       Update
                     </Button>

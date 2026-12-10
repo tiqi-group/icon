@@ -86,6 +86,28 @@ export const getScanParameterDisplayName = (
 ): string =>
   getScanParameterMetadata(param, parameterDisplayGroups)?.display_name ?? param.id;
 
+/**
+ * Looks up a parameter's allowed value range by its ID alone, searching every
+ * display group. For callers that know only the ID, such as a finished job's
+ * scan parameters.
+ *
+ * @param paramId - The parameter ID.
+ * @param parameterDisplayGroups - Display group metadata keyed by "namespace (group)".
+ * @returns The parameter's min/max bounds, null when unbounded or unknown.
+ */
+export const getParameterBoundsById = (
+  paramId: string,
+  parameterDisplayGroups: GroupsByNamespace,
+): ScanParameterBounds => {
+  const metadata = Object.values(parameterDisplayGroups).find(
+    (group) => paramId in group,
+  )?.[paramId];
+  return {
+    min: metadata?.min_value ?? null,
+    max: metadata?.max_value ?? null,
+  };
+};
+
 export const clampToBounds = (value: number, bounds: ScanParameterBounds): number => {
   if (bounds.min !== null && value < bounds.min) return bounds.min;
   if (bounds.max !== null && value > bounds.max) return bounds.max;
