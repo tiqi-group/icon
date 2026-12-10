@@ -1,13 +1,12 @@
 import datetime
 import logging
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import pytz
 import sqlalchemy.orm
 from sqlalchemy import func, select, update
 
-from icon.config.config import get_config
-from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.job_list_item import JobListItemDict
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
@@ -15,11 +14,13 @@ from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.models.sqlite.job_run import JobRun
 from icon.server.data_access.models.sqlite.scan_parameter import ScanParameter
 from icon.server.data_access.sqlalchemy_dict_encoder import SQLAlchemyDictEncoder
-from icon.server.web_server.socketio_emit_queue import emit_queue
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
+
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
 
 logger = logging.getLogger(__name__)
-
-timezone = pytz.timezone(get_config().date.timezone)
 
 
 def _job_list_item(
@@ -30,11 +31,12 @@ def _job_list_item(
     experiment_id: str,
     num_scan_parameters: int,
     run: tuple[int, JobRunStatus] | None,
+    timezone: pytz.BaseTzInfo,
 ) -> JobListItemDict:
     """Build a job list item from raw column values."""
     return {
         "id": job_id,
-        "created": SQLAlchemyDictEncoder.encode(created),
+        "created": SQLAlchemyDictEncoder(timezone).encode(created),
         "status": status.value,
         "experiment_id": experiment_id,
         "num_scan_parameters": num_scan_parameters,
@@ -50,8 +52,18 @@ class JobRepository:
     All methods open their own session and return detached ORM objects.
     """
 
-    @staticmethod
-    def submit_job(*, job: Job) -> Job:
+    def __init__(
+        self,
+        timezone: pytz.BaseTzInfo,
+        *,
+        engine: "Engine",
+        emit_queue: "EmitQueue",
+    ) -> None:
+        self.timezone = timezone
+        self.engine = engine
+        self.emit_queue = emit_queue
+
+    def submit_job(self, *, job: Job) -> Job:
         """Insert a new job and emit a creation event.
 
         Args:
@@ -60,7 +72,8 @@ class JobRepository:
         Returns:
             The persisted job with generated fields populated.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
+            job.created = datetime.datetime.now(self.timezone)
             session.add(job)
             session.commit()
             session.refresh(job)
@@ -68,12 +81,12 @@ class JobRepository:
 
             logger.debug("Submitted new job %s", job)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "job.new",
                 "data": {
-                    "job": SQLAlchemyDictEncoder.encode(
-                        JobRepository.get_job_by_id(
+                    "job": SQLAlchemyDictEncoder(self.timezone).encode(
+                        self.get_job_by_id(
                             job_id=job.id,
                             load_experiment_source=True,
                             load_scan_parameters=True,
@@ -85,8 +98,7 @@ class JobRepository:
 
         return job
 
-    @staticmethod
-    def resubmit_job_by_id(*, job_id: int) -> Job:
+    def resubmit_job_by_id(self, *, job_id: int) -> Job:
         """Clone an existing job as a new submission.
 
         If the source job is not itself a resubmission, the new job's `parent_job_id` is
@@ -98,7 +110,7 @@ class JobRepository:
         Returns:
             The newly created job.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             job = session.execute(
                 sqlalchemy.select(Job).where(Job.id == job_id)
             ).scalar_one()
@@ -107,21 +119,21 @@ class JobRepository:
             if not job.parent_job_id:
                 job.parent_job_id = job.id
 
-            # PK and created are set by DB on insert
+            # PK is set by DB on insert; created is refreshed on resubmit
             job.id = None  # type: ignore
-            job.created = None  # type: ignore
+            job.created = datetime.datetime.now(self.timezone)
 
             session.add(job)
             session.commit()
             session.refresh(job)
             session.expunge(job)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "job.new",
                 "data": {
-                    "job": SQLAlchemyDictEncoder.encode(
-                        JobRepository.get_job_by_id(
+                    "job": SQLAlchemyDictEncoder(self.timezone).encode(
+                        self.get_job_by_id(
                             job_id=job.id,
                             load_experiment_source=True,
                             load_scan_parameters=True,
@@ -133,8 +145,7 @@ class JobRepository:
 
         return job
 
-    @staticmethod
-    def update_job_status(*, job_id: int, status: JobStatus) -> Job:
+    def update_job_status(self, *, job_id: int, status: JobStatus) -> Job:
         """Update a job's status and emit an update event.
 
         Args:
@@ -144,7 +155,7 @@ class JobRepository:
         Returns:
             The updated job with relationships loaded.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             session.execute(update(Job).where(Job.id == job_id).values(status=status))
             session.commit()
 
@@ -164,7 +175,7 @@ class JobRepository:
 
             logger.debug("Updated job %s", job)
 
-        emit_queue.put(
+        self.emit_queue.put(
             {
                 "event": "job.update",
                 "data": {
@@ -176,8 +187,8 @@ class JobRepository:
 
         return job
 
-    @staticmethod
     def get_jobs_by_status_and_timeframe(
+        self,
         *,
         status: JobStatus | None = None,
         start: datetime.datetime | None = None,
@@ -193,7 +204,7 @@ class JobRepository:
         Returns:
             Matching jobs ordered by priority then creation time.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = (
                 select(Job)
                 .options(sqlalchemy.orm.joinedload(Job.experiment_source))
@@ -211,8 +222,8 @@ class JobRepository:
 
             return session.execute(stmt).unique().scalars().all()
 
-    @staticmethod
     def get_job_list(
+        self,
         *,
         statuses: Sequence[JobStatus] | None = None,
         before_id: int | None = None,
@@ -250,7 +261,7 @@ class JobRepository:
         if limit is not None:
             stmt = stmt.limit(limit)
 
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             rows = session.execute(stmt).all()
             if not rows:
                 return []
@@ -282,12 +293,13 @@ class JobRepository:
                 experiment_id=row.experiment_id,
                 num_scan_parameters=scan_parameter_counts.get(row.id, 0),
                 run=latest_runs.get(row.id),
+                timezone=self.timezone,
             )
             for row in rows
         ]
 
-    @staticmethod
     def get_job_by_id(
+        self,
         *,
         job_id: int,
         load_experiment_source: bool = False,
@@ -303,7 +315,7 @@ class JobRepository:
         Returns:
             The requested job.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = select(Job).where(Job.id == job_id)
 
             if load_experiment_source:
@@ -311,10 +323,15 @@ class JobRepository:
             if load_scan_parameters:
                 stmt = stmt.options(sqlalchemy.orm.joinedload(Job.scan_parameters))
 
-            return session.execute(stmt).unique().scalar_one()
+            job = session.execute(stmt).unique().scalar_one()
+            # Expunge explicitly so the returned instance is unambiguously
+            # detached. Note: relationships that were not eager-loaded above
+            # will still raise DetachedInstanceError when accessed.
+            session.expunge(job)
+            return job
 
-    @staticmethod
     def get_job_by_experiment_source_and_status(
+        self,
         *,
         experiment_source_id: int,
         status: JobStatus | None = None,
@@ -328,7 +345,7 @@ class JobRepository:
         Returns:
             Rows containing `Job` objects, ordered by priority then creation time.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             stmt = select(Job).where(Job.experiment_source_id == experiment_source_id)
 
             if status:

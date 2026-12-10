@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 from unittest.mock import MagicMock
 
@@ -15,31 +16,20 @@ from icon.server.data_access.models.sqlite import (
     Job,
     JobRun,
 )
-from icon.server.data_access.repositories import (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
 
 if TYPE_CHECKING:
-    from icon.server.data_access.models.enums import JobRunStatus, JobStatus
+    from collections.abc import Iterator
 
-_REPOSITORY_MODULES = (
-    device_repository,
-    experiment_source_repository,
-    job_repository,
-    job_run_repository,
-    job_transactions,
-)
+    from icon.server.data_access.models.enums import JobRunStatus, JobStatus
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> sqlalchemy.engine.Engine:
-    """A throwaway in-memory SQLite database wired into the repository modules.
+def database() -> Iterator[sqlalchemy.engine.Engine]:
+    """A throwaway in-memory SQLite database.
 
-    Returns:
+    Repositories under test must be constructed with this engine.
+
+    Yields:
         The engine, for seeding rows and asserting on stored state.
     """
     engine = sqlalchemy.create_engine(
@@ -48,11 +38,16 @@ def database(monkeypatch: pytest.MonkeyPatch) -> sqlalchemy.engine.Engine:
         poolclass=sqlalchemy.pool.StaticPool,
     )
     Base.metadata.create_all(engine)
-    for module in _REPOSITORY_MODULES:
-        monkeypatch.setattr(module, "engine", engine)
-        # Not every repository emits events.
-        monkeypatch.setattr(module, "emit_queue", MagicMock(), raising=False)
-    return engine
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def emit_queue() -> MagicMock:
+    """A queue stand-in repositories are constructed with in tests."""
+    return MagicMock()
 
 
 class SeedJob(Protocol):
@@ -71,7 +66,11 @@ def seed_job(database: sqlalchemy.engine.Engine) -> SeedJob:
             session.add(source)
             session.flush()
 
-            job = Job(experiment_source_id=source.id, status=job_status)
+            job = Job(
+                experiment_source_id=source.id,
+                status=job_status,
+                created=datetime.now(UTC),
+            )
             session.add(job)
             session.flush()
 

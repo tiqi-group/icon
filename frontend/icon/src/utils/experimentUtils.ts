@@ -12,3 +12,11 @@ export function experimentIdToNamespace(experimentId: string): string {
   }
   return experimentId;
 }
+
+/**
+ * Whether the parameters of a namespace are global ones rather than scoped to an
+ * experiment. Same rule as `is_global_parameter` in the pre-processing worker.
+ */
+export function isGlobalNamespace(namespace: string): boolean {
+  return namespace.split(".").includes("globals");
+}

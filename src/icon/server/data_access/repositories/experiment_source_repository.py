@@ -1,9 +1,12 @@
 import logging
+from typing import TYPE_CHECKING
 
 import sqlalchemy.orm
 
-from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
 
@@ -15,8 +18,11 @@ class ExperimentSourceRepository:
     Encapsulates the SQLAlchemy session and query logic.
     """
 
-    @staticmethod
+    def __init__(self, *, engine: "Engine") -> None:
+        self.engine = engine
+
     def get_or_create_experiment(
+        self,
         *,
         experiment_source: ExperimentSource,
     ) -> ExperimentSource:
@@ -29,7 +35,7 @@ class ExperimentSourceRepository:
         Returns:
             The existing or newly created experiment source.
         """
-        with sqlalchemy.orm.Session(engine) as session:
+        with sqlalchemy.orm.Session(self.engine) as session:
             experiment = (
                 session.query(ExperimentSource)
                 .filter_by(experiment_id=experiment_source.experiment_id)

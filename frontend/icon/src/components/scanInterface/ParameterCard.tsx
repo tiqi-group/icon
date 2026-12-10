@@ -19,6 +19,7 @@ import { useScanContext } from "../../hooks/useScanContext";
 import {
   getExperimentNameFromExperimentId,
   experimentIdToNamespace,
+  isGlobalNamespace,
 } from "../../utils/experimentUtils";
 import {
   ScanInputMode,
@@ -99,7 +100,7 @@ export const ParameterCard = ({
       ...Object.fromEntries(
         Object.entries(parameterNamespaceToDisplayGroups).filter(
           ([namespace]) =>
-            namespace.endsWith(".globals.global_parameters") ||
+            isGlobalNamespace(namespace) ||
             (experimentId && namespace === experimentIdToNamespace(experimentId)),
         ),
       ),

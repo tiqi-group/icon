@@ -26,6 +26,7 @@ import { updateConfiguration } from "../utils/updateConfiguration";
 import { useBrowserSetting } from "../hooks/useBrowserSetting";
 import { Input } from "../components/parameterComponents/Input";
 import { useEffect, useState } from "react";
+import { UserStyleSelect } from "../components/settings/UserStyleSelect";
 
 export const DEFAULT_WINDOW_SIZE = 1000;
 
@@ -39,6 +40,11 @@ const HARDWARE_CONTROLLERS: Pick<
     controller_module: "icon.server.hardware_processing.zedboard_controller",
     controller_class: "ZedboardController",
     args: { host: "localhost", port: 6007 },
+  },
+  {
+    controller_module: "icon.server.hardware_processing.qendrapulse_controller",
+    controller_class: "QendraPulseController",
+    args: { host: "localhost", port: 6098 },
   },
   {
     controller_module: "icon.server.hardware_processing.fastino_controller",
@@ -461,6 +467,7 @@ export const SettingsPage = () => {
             onChange={setDefaultWindowSizeInput}
             onBlur={updateDefaultWindowSize}
           />
+          <UserStyleSelect />
         </TabPanel>
       </Box>
     </>

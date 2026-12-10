@@ -1,7 +1,6 @@
 from pathlib import Path
 from typing import Any
 
-from confz import BaseConfig
 from pydantic import BaseModel
 
 __version__ = 3
@@ -63,6 +62,9 @@ class ServerConfig(BaseModel):
     port: int = 8004
     host: str = "0.0.0.0"
     pre_processing: PreProcessingConfig = PreProcessingConfig()
+    styles_dir: str | None = None
+    """Directory with user styles for the web interface. Defaults to `styles` next
+    to the configuration file."""
 
 
 class DeviceConfig(BaseModel):
@@ -77,7 +79,7 @@ class HardwareConfig(BaseModel):
     main_device_start_delay: float = 0.05
 
 
-class ServiceConfig(BaseConfig):  # type: ignore[misc, metaclass]
+class ServiceConfig(BaseModel):
     version: int = __version__
     experiment_library: ExperimentLibraryConfig = ExperimentLibraryConfig()
     databases: DatabaseConfig = DatabaseConfig()

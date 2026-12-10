@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import multiprocessing
-from typing import Any, NotRequired, TypedDict
+from multiprocessing import Queue
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 
 class EmitEvent(TypedDict):
@@ -10,4 +10,9 @@ class EmitEvent(TypedDict):
     room: NotRequired[str]
 
 
-emit_queue: multiprocessing.Queue[EmitEvent] = multiprocessing.Queue()
+if TYPE_CHECKING:
+    EmitQueue = Queue[EmitEvent]
+else:
+    # `Queue` is not subscriptable at runtime, but the alias is only used in
+    # annotations, so the bare class suffices at runtime.
+    EmitQueue = Queue
