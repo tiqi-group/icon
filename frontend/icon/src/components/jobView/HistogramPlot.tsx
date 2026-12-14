@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import type { ECharts } from "echarts/core";
 import { ReactECharts } from "../ReactEcharts";
 import { ExperimentData } from "../../types/ExperimentData";
@@ -98,6 +98,7 @@ interface HistogramPlotProps {
   channelNames: string[];
   title: string;
   subtitle: string;
+  jobId?: string;
   loading: boolean;
 }
 
@@ -105,10 +106,12 @@ export const HistogramPlot = ({
   experimentData,
   title,
   subtitle,
+  jobId,
   loading,
   channelNames,
 }: HistogramPlotProps) => {
-  const [chart, setChart] = useState<ECharts | null>(null);
+  // ECharts keeps the initial toolbox callbacks when merging histogram updates.
+  const chartRef = useRef<ECharts | null>(null);
   const notifications = useNotifications();
 
   // Take main device for now:
@@ -132,7 +135,7 @@ export const HistogramPlot = ({
       title: chartTitle(title, subtitle),
       textStyle: CHART_TEXT_STYLE,
       tooltip: { trigger: "axis" },
-      toolbox: chartToolbox(chart, notifications.show),
+      toolbox: chartToolbox(() => chartRef.current, notifications.show, jobId),
       animation: false,
       legend: CHART_LEGEND,
       grid: CHART_GRID,
@@ -170,16 +173,13 @@ export const HistogramPlot = ({
         large: true,
       })),
     };
-  }, [title, subtitle, histogram, chart, notifications.show]);
+  }, [title, subtitle, jobId, histogram, notifications.show]);
 
   const empty = !option;
 
-  const updateChart = useCallback(
-    (chart: ECharts) => {
-      setChart(chart);
-    },
-    [setChart],
-  );
+  const updateChart = useCallback((chart: ECharts) => {
+    chartRef.current = chart;
+  }, []);
 
   return (
     <>
