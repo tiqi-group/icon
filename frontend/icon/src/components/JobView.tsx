@@ -516,6 +516,7 @@ export const JobView = ({
                 {!isShotChannelCollapsed(win.name) && (
                   <HistogramPlot
                     key={jobId}
+                    jobId={jobId}
                     experimentData={experimentData}
                     channelNames={win.channel_names}
                     loading={loading}
@@ -587,6 +588,7 @@ export const JobView = ({
                     />
                   ) : (
                     <ResultChannelPlot
+                      jobId={jobId}
                       experimentData={experimentData}
                       channelNames={win.channel_names}
                       loading={loading}

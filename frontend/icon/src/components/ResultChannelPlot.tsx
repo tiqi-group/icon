@@ -25,6 +25,7 @@ interface ResultChannelPlotProps {
   loading: boolean;
   title: string;
   subtitle: string;
+  jobId?: string;
   channelNames: string[];
   repetitions: number | undefined;
   showRepetitions: boolean;
@@ -64,6 +65,7 @@ const ResultChannelPlot = ({
   loading,
   title: titleText,
   subtitle,
+  jobId,
   channelNames,
   repetitions = 1,
   showRepetitions = false,
@@ -287,7 +289,7 @@ const ResultChannelPlot = ({
       return {
         title,
         textStyle: CHART_TEXT_STYLE,
-        toolbox: chartToolbox(chart, notifications.show),
+        toolbox: chartToolbox(() => chart, notifications.show, jobId),
         legend: {
           ...CHART_LEGEND,
           selectedMode: "single",
@@ -378,7 +380,7 @@ const ResultChannelPlot = ({
       title,
       textStyle: CHART_TEXT_STYLE,
       tooltip: { trigger: "axis" },
-      toolbox: chartToolbox(chart, notifications.show),
+      toolbox: chartToolbox(() => chart, notifications.show, jobId),
       animation: false,
       // Not a dependency: the chart applies legend clicks itself, see below
       legend: {
@@ -394,6 +396,7 @@ const ResultChannelPlot = ({
     experimentData,
     titleText,
     subtitle,
+    jobId,
     scanParameters,
     repetitions,
     showRepetitions,

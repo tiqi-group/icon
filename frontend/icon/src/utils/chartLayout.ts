@@ -37,8 +37,9 @@ export const chartTitle = (text: string, subtext: string) =>
   }) as const;
 
 export const chartToolbox = (
-  chart: ECharts | null,
+  getChart: () => ECharts | null,
   showNotification: ShowNotification,
+  jobId?: string,
 ) =>
   ({
     top: 0,
@@ -47,11 +48,17 @@ export const chartToolbox = (
     itemGap: 10,
     feature: {
       dataZoom: { yAxisIndex: "none" },
+      myCopyWithLink: {
+        show: jobId !== undefined && /^\d+$/.test(jobId),
+        title: "Copy chart and result link",
+        icon: "path://M3.9 12a3.1 3.1 0 0 1 3.1-3.1h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z",
+        onclick: () => copyEChartsToClipboard(getChart(), showNotification, jobId),
+      },
       myCopyToClipboard: {
         show: true,
         title: "Copy to Clipboard",
         icon: COPY_TO_CLIPBOARD_ICON,
-        onclick: () => copyEChartsToClipboard(chart, showNotification),
+        onclick: () => copyEChartsToClipboard(getChart(), showNotification),
       },
     },
   }) as const;
