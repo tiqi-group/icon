@@ -12,30 +12,30 @@ from pathlib import Path, PurePosixPath
 import aiohttp.typedefs
 import aiohttp.web
 
-from icon.config.config import get_config, get_config_path
+from icon.config.config import Config
 
 URL_PREFIX = "/styles"
 ENTRY_POINT = "index.css"
 INCLUDED_STYLES_DIR = Path(__file__).parent.parent / "styles"
 
 
-def get_user_styles_dir() -> Path:
-    configured = get_config().server.styles_dir
+def get_user_styles_dir(config: Config) -> Path:
+    configured = config.get().server.styles_dir
     if configured is not None:
         return Path(configured).expanduser()
-    return get_config_path().parent / "styles"
+    return config.path.parent / "styles"
 
 
-def _styles_dirs() -> list[Path]:
+def _styles_dirs(config: Config) -> list[Path]:
     """Directories that contain styles, in order of precedence."""
-    return [get_user_styles_dir(), INCLUDED_STYLES_DIR]
+    return [get_user_styles_dir(config), INCLUDED_STYLES_DIR]
 
 
-def list_styles() -> list[str]:
+def list_styles(config: Config) -> list[str]:
     return sorted(
         {
             style.name
-            for styles_dir in _styles_dirs()
+            for styles_dir in _styles_dirs(config)
             if styles_dir.is_dir()
             for style in styles_dir.iterdir()
             if (style / ENTRY_POINT).is_file()
@@ -43,7 +43,9 @@ def list_styles() -> list[str]:
     )
 
 
-def _style_file_response(relative_path: str) -> aiohttp.web.StreamResponse:
+def _style_file_response(
+    config: Config, relative_path: str
+) -> aiohttp.web.StreamResponse:
     not_found = aiohttp.web.Response(status=404, text="Style file not found.")
     path = PurePosixPath(relative_path)
 
@@ -51,7 +53,7 @@ def _style_file_response(relative_path: str) -> aiohttp.web.StreamResponse:
     if path.is_absolute() or ".." in path.parts or not path.parts:
         return not_found
 
-    for styles_dir in _styles_dirs():
+    for styles_dir in _styles_dirs(config):
         if (styles_dir / path.parts[0] / ENTRY_POINT).is_file():
             file = styles_dir / path
             if not file.is_file():
@@ -62,13 +64,20 @@ def _style_file_response(relative_path: str) -> aiohttp.web.StreamResponse:
     return not_found
 
 
-@aiohttp.web.middleware
-async def user_styles_middleware(
-    request: aiohttp.web.Request,
-    handler: aiohttp.typedefs.Handler,
-) -> aiohttp.web.StreamResponse:
-    if request.path in (URL_PREFIX, f"{URL_PREFIX}/"):
-        return aiohttp.web.json_response(list_styles())
-    if request.path.startswith(f"{URL_PREFIX}/"):
-        return _style_file_response(request.path[len(URL_PREFIX) + 1 :])
-    return await handler(request)
+def user_styles_middleware(
+    config: Config,
+) -> aiohttp.typedefs.Middleware:
+    """Return the aiohttp middleware serving the styles for `config`."""
+
+    @aiohttp.web.middleware
+    async def middleware(
+        request: aiohttp.web.Request,
+        handler: aiohttp.typedefs.Handler,
+    ) -> aiohttp.web.StreamResponse:
+        if request.path in (URL_PREFIX, f"{URL_PREFIX}/"):
+            return aiohttp.web.json_response(list_styles(config))
+        if request.path.startswith(f"{URL_PREFIX}/"):
+            return _style_file_response(config, request.path[len(URL_PREFIX) + 1 :])
+        return await handler(request)
+
+    return middleware

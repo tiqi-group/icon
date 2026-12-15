@@ -14,17 +14,22 @@ from icon.server.data_access.repositories.experiment_data_repository import (
     get_fit_results_by_job_id,
     write_fit_result_by_job_id,
 )
-from icon.server.data_access.repositories.job_repository import JobRepository
 from icon.server.fitting.fit_runner import run_curve_fit
-from icon.server.web_server.socketio_emit_queue import emit_queue
 
 if TYPE_CHECKING:
     from icon.server.data_access.experiment_data import ExperimentData, FitResult
+    from icon.server.data_access.repositories.job_repository import JobRepository
 
 logger = logging.getLogger(__name__)
 
 
-def try_auto_fit(job_id: int, experiment_source_id: int) -> None:
+def try_auto_fit(
+    *,
+    experiment_data_repository: ExperimentDataRepository,
+    job_repository: JobRepository,
+    job_id: int,
+    experiment_source_id: int,
+) -> None:
     """Auto-fit the new job using the fit config from the previous job.
 
     Looks up the most recent previous PROCESSED job for the same experiment
@@ -32,27 +37,46 @@ def try_auto_fit(job_id: int, experiment_source_id: int) -> None:
     with fresh initial guesses.  Failures are logged but never raised.
 
     Args:
+        experiment_data_repository: Repository for the jobs' result files.
+        job_repository: Repository for querying previous jobs.
         job_id: The newly completed job.
         experiment_source_id: The experiment source to find previous jobs.
     """
     try:
-        _auto_fit(job_id, experiment_source_id)
+        _auto_fit(
+            experiment_data_repository,
+            job_repository,
+            job_id,
+            experiment_source_id,
+        )
     except Exception:
         logger.exception("Auto-fit failed for job %d", job_id)
 
 
-def _auto_fit(job_id: int, experiment_source_id: int) -> None:
+def _auto_fit(
+    experiment_data_repository: ExperimentDataRepository,
+    job_repository: JobRepository,
+    job_id: int,
+    experiment_source_id: int,
+) -> None:
     previous_job_id = _find_previous_job_with_fit(
-        experiment_source_id, exclude_job_id=job_id
+        experiment_data_repository,
+        job_repository,
+        experiment_source_id,
+        exclude_job_id=job_id,
     )
     if previous_job_id is None:
         return
 
-    previous_fits = get_fit_results_by_job_id(job_id=previous_job_id)
+    previous_fits = get_fit_results_by_job_id(
+        paths=experiment_data_repository.paths,
+        job_id=previous_job_id,
+        timeout=experiment_data_repository.timeout,
+    )
     if not previous_fits:
         return
 
-    data = ExperimentDataRepository.get_experiment_data_by_job_id(
+    data = experiment_data_repository.get_experiment_data_by_job_id(
         job_id=job_id,
         max_transfer_bytes=2**62,
     )
@@ -65,11 +89,18 @@ def _auto_fit(job_id: int, experiment_source_id: int) -> None:
         for channel_name, fit_data in device.items():
             if fit_data.success and fit_data.func_type:
                 _fit_channel(
-                    job_id, device_id, data, scan_param_name, channel_name, fit_data
+                    experiment_data_repository,
+                    job_id,
+                    device_id,
+                    data,
+                    scan_param_name,
+                    channel_name,
+                    fit_data,
                 )
 
 
 def _fit_channel(
+    experiment_data_repository: ExperimentDataRepository,
     job_id: int,
     device_id: str,
     data: ExperimentData,
@@ -104,8 +135,13 @@ def _fit_channel(
     )
 
     if fit_result.success:
-        write_fit_result_by_job_id(job_id=job_id, fit_results=[(device_id, fit_result)])
-        emit_queue.put(
+        write_fit_result_by_job_id(
+            paths=experiment_data_repository.paths,
+            timeout=experiment_data_repository.timeout,
+            job_id=job_id,
+            fit_results=[(device_id, fit_result)],
+        )
+        experiment_data_repository.emit_queue.put(
             {
                 "event": f"experiment_fit_{job_id}",
                 "data": {"device_id": device_id, "fit_data": asdict(fit_result)},
@@ -131,6 +167,8 @@ _MAX_PREVIOUS_JOBS_TO_CHECK = 10
 
 
 def _find_previous_job_with_fit(
+    experiment_data_repository: ExperimentDataRepository,
+    job_repository: JobRepository,
     experiment_source_id: int,
     exclude_job_id: int,
 ) -> int | None:
@@ -138,7 +176,7 @@ def _find_previous_job_with_fit(
 
     Only checks the last few jobs to avoid scanning the entire history.
     """
-    rows = JobRepository.get_job_by_experiment_source_and_status(
+    rows = job_repository.get_job_by_experiment_source_and_status(
         experiment_source_id=experiment_source_id,
         status=JobStatus.PROCESSED,
     )
@@ -147,7 +185,11 @@ def _find_previous_job_with_fit(
     for (job,) in reversed(rows):
         if job.id == exclude_job_id:
             continue
-        fits = get_fit_results_by_job_id(job_id=job.id)
+        fits = get_fit_results_by_job_id(
+            paths=experiment_data_repository.paths,
+            job_id=job.id,
+            timeout=experiment_data_repository.timeout,
+        )
         if fits:
             return job.id
         checked += 1

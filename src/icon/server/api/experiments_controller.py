@@ -1,6 +1,6 @@
 import logging
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pydase
 
@@ -8,7 +8,10 @@ from icon.server.api.models.experiment_dict import (
     ExperimentDict,
 )
 from icon.server.api.parameters_controller import get_added_removed_and_updated_keys
-from icon.server.web_server.socketio_emit_queue import emit_queue
+
+if TYPE_CHECKING:
+    from icon.server.web_server.socketio_emit_queue import EmitQueue
+
 
 logger = logging.getLogger(__name__)
 
@@ -21,10 +24,11 @@ class ExperimentsController(pydase.DataService):
     are detected, an update event is pushed to the Socket.IO emit queue.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, emit_queue: "EmitQueue") -> None:
         super().__init__()
         self._experiments: ExperimentDict = {}
         self.hardware_description: str = ""
+        self._emit_queue = emit_queue
 
     def get_experiments(self) -> dict[str, dict[str, Any]]:
         """Return the current experiment metadata.
@@ -56,7 +60,7 @@ class ExperimentsController(pydase.DataService):
         self._experiments = new_experiments
 
         if added_exps or removes_exps or updated_exps:
-            emit_queue.put(
+            self._emit_queue.put(
                 {
                     "event": "experiments.update",
                     "data": {
