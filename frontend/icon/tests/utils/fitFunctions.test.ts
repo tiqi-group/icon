@@ -24,5 +24,6 @@ describe("fit model metadata", () => {
     expect(FIT_TYPES).toContain("poly2");
     expect(FIT_TYPES).toContain("harmonic");
     expect(FIT_TYPES).toContain("damped_harmonic");
+    expect(FIT_TYPES).toContain("sinc2");
   });
 });

@@ -44,6 +44,12 @@ export interface FitResult {
   success: boolean;
   message: string;
   fit_curve?: { x: number[]; y: number[] };
+  /** 1-sigma errors of the entries of result, missing where they can't be estimated */
+  errors?: Record<string, number>;
+  /** Unit of the fitted scan parameter, if it is known */
+  x_unit?: string | null;
+  /** ID of the fitted scan parameter, if it is known */
+  x_parameter?: string | null;
 }
 
 export interface ReadoutSequences<TShots = number[]> {

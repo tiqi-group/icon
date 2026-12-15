@@ -156,6 +156,13 @@ class FitResult:
     success: bool
     message: str
     fit_curve: dict[str, list[float]] | None = None
+    errors: dict[str, float] = field(default_factory=dict)
+    """1-sigma errors of the entries of `result`, from the fit's covariance matrix
+    scaled by the residuals. Left out where the covariance can't be estimated."""
+    x_unit: str | None = None
+    """Unit of the fitted scan parameter, None if it is not known."""
+    x_parameter: str | None = None
+    """ID of the fitted scan parameter, None if it is not known."""
 
 
 @dataclass

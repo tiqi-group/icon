@@ -96,12 +96,16 @@ def _fit_channel(
     y = np.array([float(channel_values[i]) for i in indices])
 
     func_type = fit_data.func_type
+    # The parameter metadata is not available in this process
+    x_unit = fit_data.x_unit if fit_data.x_parameter == scan_param_name else None
     fit_result = run_curve_fit(
         x=x,
         y=y,
         result_channel=channel_name,
         func_type=func_type,  # type: ignore[arg-type]
+        x_unit=x_unit,
     )
+    fit_result.x_parameter = scan_param_name
 
     if fit_result.success:
         write_fit_result_by_job_id(job_id=job_id, fit_results=[(device_id, fit_result)])

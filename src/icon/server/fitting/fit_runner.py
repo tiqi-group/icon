@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import logging
+import warnings
 
 import numpy as np
 import numpy.typing as npt
-from scipy.optimize import curve_fit  # type: ignore[import-untyped]
+from scipy.optimize import (  # type: ignore[import-untyped]
+    OptimizeWarning,
+    curve_fit,
+)
 
 from icon.server.data_access.experiment_data import FitResult
 from icon.server.fitting.models import FIT_MODELS, FitFunctionType
@@ -16,6 +20,17 @@ _MAX_FIT_EVALS = 10000
 
 
 _FIT_CURVE_POINTS = 200
+
+# Factor from a frequency in 1 / unit to kHz. The micro sign and the Greek mu are
+# different characters, both are in use.
+_KHZ_PER_INVERSE_UNIT = {
+    "s": 1e-3,
+    "ms": 1.0,
+    "us": 1e3,
+    "\u00b5s": 1e3,
+    "\u03bcs": 1e3,
+    "ns": 1e6,
+}
 
 
 def _filter_valid(
@@ -77,6 +92,29 @@ def _apply_range(
     return x, y
 
 
+def _khz_to_omega(init: dict[str, float], to_khz: float | None) -> dict[str, float]:
+    """Replace an initial value given as `f_kHz` by the fitted parameter `omega`."""
+    if "f_kHz" not in init:
+        return init
+    if to_khz is None:
+        raise ValueError(
+            "An initial value in kHz needs a scan parameter with a unit of time"
+        )
+    init = dict(init)
+    init["omega"] = 2.0 * np.pi * init.pop("f_kHz") / to_khz
+    return init
+
+
+def _report_frequency(values: dict[str, float], to_khz: float | None) -> None:
+    """Keep only one of omega, f and f_kHz, which differ by constant factors.
+
+    The frequency is in kHz if the unit of x is a time, otherwise f in 1 / x.
+    """
+    values.pop("omega", None)
+    if to_khz is not None and "f" in values:
+        values["f_kHz"] = abs(values.pop("f")) * to_khz
+
+
 def run_curve_fit(  # noqa: C901
     x: npt.NDArray[np.float64],
     y: npt.NDArray[np.float64],
@@ -84,8 +122,21 @@ def run_curve_fit(  # noqa: C901
     func_type: FitFunctionType,
     x_range: list[float] | None = None,
     init: dict[str, float] | None = None,
+    x_unit: str | None = None,
 ) -> FitResult:
-    """Run a curve fit on the given data."""
+    """Run a curve fit on the given data.
+
+    Args:
+        x: Scan parameter values.
+        y: Result channel values.
+        result_channel: Name of the result channel, stored in the result.
+        func_type: Fit model name.
+        x_range: Optional [min, max] to restrict the fit to.
+        init: Optional initial parameter overrides. The frequency of an oscillation
+            can be given as `f_kHz` if x_unit is a unit of time.
+        x_unit: Unit of x. If it is a unit of time, the frequency of an oscillation is
+            reported in kHz, as `f_kHz`, otherwise as `f` in 1 / x.
+    """
     if func_type not in FIT_MODELS:
         return _make_error(
             result_channel,
@@ -111,7 +162,12 @@ def run_curve_fit(  # noqa: C901
 
     # Build initial guess: merge user overrides on top of auto-guess
     p0 = list(model.guess(x, y))
+    to_khz = _KHZ_PER_INVERSE_UNIT.get((x_unit or "").strip())
     if init:
+        try:
+            init = _khz_to_omega(init, to_khz)
+        except ValueError as exc:
+            return _make_error(result_channel, func_type, x_range, init, str(exc))
         for i, name in enumerate(model.param_names):
             if name in init:
                 p0[i] = init[name]
@@ -119,7 +175,11 @@ def run_curve_fit(  # noqa: C901
     init_dict = dict(zip(model.param_names, p0, strict=True))
 
     try:
-        popt, _ = curve_fit(model.func, x, y, p0=p0, maxfev=_MAX_FIT_EVALS)
+        with warnings.catch_warnings():
+            # Warns when the covariance can't be estimated. It is then inf and the
+            # errors are left out.
+            warnings.simplefilter("ignore", OptimizeWarning)
+            popt, pcov = curve_fit(model.func, x, y, p0=p0, maxfev=_MAX_FIT_EVALS)
     except (RuntimeError, ValueError) as exc:
         return _make_error(
             result_channel,
@@ -130,9 +190,17 @@ def run_curve_fit(  # noqa: C901
         )
 
     result_dict = dict(zip(model.param_names, (float(v) for v in popt), strict=True))
+    with np.errstate(invalid="ignore"):
+        errors = dict(zip(model.param_names, np.sqrt(np.diag(pcov)), strict=True))
 
     if model.derived_params:
-        result_dict.update(model.derived_params(result_dict))
+        with np.errstate(invalid="ignore"):
+            derived_values, derived_errors = model.derived_params(popt, pcov, x)
+        result_dict.update(derived_values)
+        errors.update(derived_errors)
+
+    _report_frequency(result_dict, to_khz)
+    _report_frequency(errors, to_khz)
 
     y_fit = model.func(x, *popt)
     goodness = _compute_goodness(y, y_fit, len(model.param_names))
@@ -154,4 +222,6 @@ def run_curve_fit(  # noqa: C901
         success=True,
         message="Fit converged",
         fit_curve=fit_curve,
+        x_unit=x_unit,
+        errors={name: float(e) for name, e in errors.items() if np.isfinite(e)},
     )
