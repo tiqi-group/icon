@@ -1,64 +1,54 @@
 import Typography from "@mui/material/Typography";
 import { useContext } from "react";
-import { Divider } from "@mui/material";
 import { ParameterGroupDisplay } from "../components/ParameterGroupDisplay";
 import { AccordionSummary, AccordionDetails } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { ParameterDisplayGroupsContext } from "../contexts/ParameterDisplayGroupsContext";
 import { RememberedAccordion } from "../components/RememberedAccordion";
-
-const getDisplayNameFromNamespace = (namespace: string): string => {
-  if (namespace.endsWith(".globals.global_parameters")) return "Global Parameters";
-  else {
-    const namespaceParts = namespace.split(".");
-    const experimentName = namespaceParts.at(-1);
-    if (experimentName) return experimentName;
-  }
-  return namespace;
-};
+import { isGlobalNamespace } from "../utils/experimentUtils";
 
 const ParameterPage = () => {
   const { parameterNamespaceToDisplayGroups, parameterDisplayGroups } = useContext(
     ParameterDisplayGroupsContext,
   );
 
+  // Experiment parameters are shown in the experiment details
+  const globalNamespaces = Object.entries(parameterNamespaceToDisplayGroups).filter(
+    ([namespace]) => isGlobalNamespace(namespace),
+  );
+
   return (
     <>
-      {Object.entries(parameterNamespaceToDisplayGroups).map(
-        ([namespace, displayGroupList]) => (
-          <RememberedAccordion
-            key={namespace}
-            storageKey="expandedNamespaces"
-            name={namespace}
-            disableGutters
-            sx={{ "&:before": { display: "none" } }}
-            slotProps={{ transition: { unmountOnExit: true } }}
-          >
-            <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-              <div>
-                <Typography variant="h5">
-                  {getDisplayNameFromNamespace(namespace)}
-                </Typography>
-                <Typography variant="body2">{namespace}</Typography>
-              </div>
-            </AccordionSummary>
-            <AccordionDetails>
-              {displayGroupList.map((displayGroup, index) => (
-                <div key={namespace + " (" + displayGroup + ")"}>
+      {globalNamespaces.flatMap(([namespace, displayGroupList]) =>
+        displayGroupList.map((displayGroup) => {
+          const groupKey = `${namespace} (${displayGroup})`;
+          return (
+            <RememberedAccordion
+              key={groupKey}
+              storageKey="expandedGlobalParameterGroups"
+              name={groupKey}
+              disableGutters
+              square
+              slotProps={{ transition: { unmountOnExit: true } }}
+            >
+              <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ m: 0 }}>
+                <div>
                   <Typography variant="h6">{displayGroup}</Typography>
-                  <ParameterGroupDisplay
-                    namespace={namespace}
-                    displayGroup={displayGroup}
-                    parameters={
-                      parameterDisplayGroups[`${namespace} (${displayGroup})`] || {}
-                    }
-                  />
-                  {index < displayGroupList.length - 1 && <Divider sx={{ pt: 2 }} />}
+                  {globalNamespaces.length > 1 && (
+                    <Typography variant="body2">{namespace}</Typography>
+                  )}
                 </div>
-              ))}
-            </AccordionDetails>
-          </RememberedAccordion>
-        ),
+              </AccordionSummary>
+              <AccordionDetails sx={{ m: 0 }}>
+                <ParameterGroupDisplay
+                  namespace={namespace}
+                  displayGroup={displayGroup}
+                  parameters={parameterDisplayGroups[groupKey] || {}}
+                />
+              </AccordionDetails>
+            </RememberedAccordion>
+          );
+        }),
       )}
     </>
   );

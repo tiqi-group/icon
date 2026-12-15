@@ -8,12 +8,15 @@ import { ScanParameter } from "../types/ScanParameter";
 import {
   CHART_AXIS_NAME,
   CHART_GRID,
+  CHART_HEIGHT,
   CHART_LEGEND,
   CHART_TEXT_STYLE,
   chartTitle,
   chartToolbox,
+  wrapAxisNames,
 } from "../utils/chartLayout";
 import { buildResultChannelChartSeries } from "../utils/buildResultChannelChartSeries";
+import { build2DHeatmapData } from "../utils/build2DHeatmapData";
 import { formatDateTime, formatTime, hasDayBreak } from "../utils/timeUtils";
 import { useStoredFlags } from "../hooks/useStoredFlags";
 
@@ -36,6 +39,11 @@ interface ResultChannelPlotProps {
 // Stable defaults, so that a missing prop does not recompute the option on every render
 const NO_SCAN_PARAMETERS: ScanParameter[] = [];
 const NO_FITS: Record<string, FitResult> = {};
+
+/** Leaves room on the right of a 2D plot for the colour bar and its labels */
+const HEATMAP_GRID = { ...CHART_GRID, right: 88 } as const;
+
+const CHART_STYLE = { height: CHART_HEIGHT } as const;
 
 const formatAxisLabel = (value: string): string => {
   const num = parseFloat(value);
@@ -67,6 +75,7 @@ const ResultChannelPlot = ({
   hiddenTracesKey,
 }: ResultChannelPlotProps) => {
   const [chart, setChart] = useState<ECharts | null>(null);
+  const [chartWidth, setChartWidth] = useState<number | null>(null);
   const notifications = useNotifications();
 
   const [selectedChannel, setSelectedChannel] = useState<string | undefined>(undefined);
@@ -74,6 +83,18 @@ const ResultChannelPlot = ({
   const [, setTraceHidden, hiddenTraces] = useStoredFlags(hiddenTracesKey);
 
   const is2D = scanParameters.length === 2;
+
+  // Long names are wrapped to the size of the chart. The option depends on the
+  // wrapped names instead of the width, so that resizing the chart only recomputes
+  // it when a name wraps differently.
+  const { x: xAxisName, y: yAxisName } = useMemo(() => {
+    const names = {
+      x: scanParameters[0]?.name,
+      y: is2D ? scanParameters[1].name : undefined,
+    };
+    if (chartWidth === null) return names;
+    return wrapAxisNames(names, chartWidth, is2D ? HEATMAP_GRID : CHART_GRID);
+  }, [scanParameters, is2D, chartWidth]);
 
   // Take main device for now:
   const rawResultChannels =
@@ -161,7 +182,7 @@ const ResultChannelPlot = ({
       }));
     } else if (scanParameters.length === 1) {
       xAxis.type = "value";
-      xAxis.name = scanParameters[0].name;
+      xAxis.name = xAxisName;
       xAxis.axisLabel = { formatter: formatAxisLabel };
 
       const ordinaryScanEntry = scanInfo.find((param) => param.name !== "timestamp");
@@ -205,65 +226,38 @@ const ResultChannelPlot = ({
       }
     } else if (scanParameters.length === 2) {
       const [xScan, yScan] = scanParameters;
-      const xScanValues =
-        xScan.realtime && timestampEntry
-          ? timestampEntry.scanValues
-          : xScan.scan_values;
-      const yScanValues =
-        yScan.realtime && timestampEntry
-          ? timestampEntry.scanValues
-          : yScan.scan_values;
-      const series = [];
+      const timestamps = (experimentData.scan_parameters["timestamp"] ?? {}) as Record<
+        string,
+        string
+      >;
 
       const xCategories = xScan.realtime
         ? undefined
-        : [...new Set(xScanValues as number[])]
-            .sort((a, b) => a - b)
-            .map((v) => String(v));
+        : [...new Set(xScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
       const yCategories = yScan.realtime
         ? undefined
-        : [...new Set(yScanValues as number[])]
-            .sort((a, b) => a - b)
-            .map((v) => String(v));
+        : [...new Set(yScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
 
-      for (const resultChannel of resultChannels) {
-        const data: [number | string, number | string, number][] = [];
-        if (xScan.realtime) {
-          for (let i = 0; i < xScanValues.length; i++) {
-            data.push([
-              xScanValues[Math.floor(i / yScanValues.length)],
-              String(yScanValues[i % yScanValues.length]),
-              resultChannel.data[i],
-            ]);
-          }
-        } else if (yScan.realtime) {
-          for (let i = 0; i < yScanValues.length; i++) {
-            data.push([
-              String(xScanValues[i % xScanValues.length]),
-              yScanValues[Math.floor(i / xScanValues.length)],
-              resultChannel.data[i],
-            ]);
-          }
-        } else {
-          for (let i = 0; i < xScanValues.length; i++) {
-            for (let j = 0; j < yScanValues.length; j++) {
-              data.push([
-                String(xScanValues[i]),
-                String(yScanValues[j]),
-                resultChannel.data[i * yScanValues.length + j],
-              ]);
-            }
-          }
-        }
-
-        series.push({
-          name: resultChannel.name,
-          type: "heatmap",
-          data,
-          emphasis: { itemStyle: { borderColor: "#333", borderWidth: 1 } },
-          animation: false,
-        });
-      }
+      // The result channels are stored together, so they share their data point
+      // indices and one set of positions serves all of them.
+      const { points, sweepLabels } = build2DHeatmapData(
+        { realtime: xScan.realtime, scanValues: xScan.scan_values },
+        { realtime: yScan.realtime, scanValues: yScan.scan_values },
+        Object.keys(rawResultChannels[resultChannels[0]?.name] ?? {}).map(Number),
+        timestamps,
+      );
+      const series = resultChannels.map(({ name }) => ({
+        name,
+        type: "heatmap",
+        data: points.map((point) => [
+          point.x,
+          point.y,
+          rawResultChannels[name][point.index],
+        ]),
+        emphasis: { itemStyle: { borderColor: "#333", borderWidth: 1 } },
+        animation: false,
+        progressive: 0,
+      }));
 
       // Determine which channel is currently displayed and compute its data range so
       // the color bar always reflects the actual values without a post-render fixup.
@@ -299,21 +293,20 @@ const ResultChannelPlot = ({
           selectedMode: "single",
           selected: legendSelected,
         },
-        // leave room on the right for the colour bar and its labels
-        grid: { ...CHART_GRID, right: 88 },
+        grid: HEATMAP_GRID,
         tooltip: {
           trigger: "item",
           formatter: (params: {
             seriesName?: string;
-            value: [number | string, number | string, number];
+            dataIndex: number;
+            value: [string, string, number];
           }) => {
             const [x, y, value] = params.value;
+            const timestamp = points[params.dataIndex]?.timestamp;
             return [
-              xScan.realtime
-                ? formatDateTime(String(x))
-                : yScan.realtime
-                  ? formatDateTime(String(y))
-                  : undefined,
+              (xScan.realtime || yScan.realtime) && timestamp
+                ? formatDateTime(timestamp)
+                : undefined,
               xScan.realtime
                 ? undefined
                 : `${xScan.name}: ${formatAxisLabel(String(x))}`,
@@ -327,22 +320,18 @@ const ResultChannelPlot = ({
           },
         },
         xAxis: {
-          name: xScan.name,
+          name: xAxisName,
           type: "category",
           ...CHART_AXIS_NAME,
           ...(xCategories ? { data: xCategories } : {}),
-          ...(xScan.realtime
-            ? timeAxisProps(xScanValues as string[])
-            : categoryAxisProps),
+          ...(xScan.realtime ? timeAxisProps(sweepLabels) : categoryAxisProps),
         },
         yAxis: {
-          name: yScan.name,
+          name: yAxisName,
           type: "category",
           ...CHART_AXIS_NAME,
           ...(yCategories ? { data: yCategories } : {}),
-          ...(yScan.realtime
-            ? timeAxisProps(yScanValues as string[])
-            : categoryAxisProps),
+          ...(yScan.realtime ? timeAxisProps(sweepLabels) : categoryAxisProps),
         },
         series,
         visualMap: [
@@ -415,14 +404,26 @@ const ResultChannelPlot = ({
     selectedChannel,
     chart,
     notifications.show,
+    xAxisName,
+    yAxisName,
   ]);
 
   const updateChart = useCallback(
     (chart: ECharts) => {
       setChart(chart);
+      setChartWidth(chart.getWidth());
     },
     [setChart],
   );
+
+  useEffect(() => {
+    if (!chart) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setChartWidth(Math.round(entry.contentRect.width)),
+    );
+    observer.observe(chart.getDom());
+    return () => observer.disconnect();
+  }, [chart]);
 
   useEffect(() => {
     if (!chart || !onChartClick) return;
@@ -508,7 +509,12 @@ const ResultChannelPlot = ({
           </div>
         )
       ) : (
-        <ReactECharts option={option} loading={loading} onChartReady={updateChart} />
+        <ReactECharts
+          option={option}
+          loading={loading}
+          onChartReady={updateChart}
+          style={CHART_STYLE}
+        />
       )}
     </>
   );

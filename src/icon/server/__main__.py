@@ -50,24 +50,32 @@ def start_server() -> None:
     from icon.config.config import get_config
     from icon.server.api.api_service import APIService
     from icon.server.data_access.db_context.sqlite.migrations import run_migrations
+    from icon.server.data_access.repositories.experiment_data_repository import (
+        prepare_results_dir,
+    )
     from icon.server.hardware_processing.worker import (
         HardwareProcessingWorker,
     )
     from icon.server.post_processing.worker import PostProcessingWorker
     from icon.server.pre_processing.worker import PreProcessingWorker
     from icon.server.scheduler.scheduler import Scheduler
+    from icon.server.web_server.icon_web_server import patch_web_server
     from icon.server.web_server.sio_setup import patch_sio_setup
-    from icon.server.web_server.visualiser import patch_web_server
 
     patch_sio_setup()
     patch_web_server()
     patch_serialization_methods()
     run_migrations()
+    prepare_results_dir()
 
     SRM.start_srm()
 
+    children: list[multiprocessing.Process] = []
+
     scheduler = Scheduler(pre_processing_queue=SRM.pre_processing_queue)
     scheduler.start()
+    children.append(scheduler)
+
     config = get_config()
 
     number_of_pre_processing_workers = config.server.pre_processing.workers
@@ -78,14 +86,16 @@ def start_server() -> None:
     devices = Devices()
 
     for i, queue in enumerate(pre_processing_update_queues):
-        PreProcessingWorker(
+        pre_processing_worker = PreProcessingWorker(
             experiment_library_client=exp_lib_client,
             worker_number=i,
             hardware_processing_queue=SRM.hardware_processing_queue,
             pre_processing_queue=SRM.pre_processing_queue,
             update_queue=queue,
             manager=SRM,
-        ).start()
+        )
+        pre_processing_worker.start()
+        children.append(pre_processing_worker)
 
     post_processing_queue: multiprocessing.Queue[PostProcessingTask] = (
         multiprocessing.Queue()
@@ -98,22 +108,34 @@ def start_server() -> None:
         devices=devices,
     )
     hardware_processing_worker.start()
+    children.append(hardware_processing_worker)
 
     post_processing_worker = PostProcessingWorker(
         post_processing_queue=post_processing_queue
     )
     post_processing_worker.start()
+    children.append(post_processing_worker)
 
-    icon.server.web_server.icon_server.IconServer(
-        APIService(
-            experiment_library_client=exp_lib_client,
-            pre_processing_event_queues=pre_processing_update_queues,
-            devices=devices,
-        ),
-        host=get_config().server.host,
-        web_port=get_config().server.port,
-        frontend_src=Path(__file__).parent / "frontend",
-    ).run()
+    try:
+        icon.server.web_server.icon_server.IconServer(
+            APIService(
+                experiment_library_client=exp_lib_client,
+                pre_processing_event_queues=pre_processing_update_queues,
+                devices=devices,
+            ),
+            host=get_config().server.host,
+            web_port=get_config().server.port,
+            frontend_src=Path(__file__).parent / "frontend",
+        ).run()
+    finally:
+        # Terminate the worker processes before shutting down the manager they
+        # communicate with, so a stopping server never leaves stale workers
+        # (notably the scheduler) polling the shared database.
+        for child in children:
+            child.terminate()
+        for child in children:
+            child.join(timeout=10)
+        SRM.shutdown()
 
 
 @click.command(context_settings={"help_option_names": ["-h", "--help"]})

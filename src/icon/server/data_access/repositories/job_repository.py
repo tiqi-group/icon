@@ -311,7 +311,12 @@ class JobRepository:
             if load_scan_parameters:
                 stmt = stmt.options(sqlalchemy.orm.joinedload(Job.scan_parameters))
 
-            return session.execute(stmt).unique().scalar_one()
+            job = session.execute(stmt).unique().scalar_one()
+            # Expunge explicitly so the returned instance is unambiguously
+            # detached. Note: relationships that were not eager-loaded above
+            # will still raise DetachedInstanceError when accessed.
+            session.expunge(job)
+            return job
 
     @staticmethod
     def get_job_by_experiment_source_and_status(

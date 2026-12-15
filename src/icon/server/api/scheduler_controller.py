@@ -159,19 +159,13 @@ class SchedulerController(pydase.DataService):
                     scan_values=[1] * param.n_scan_points,
                     realtime=True,
                 )
-            if isinstance(param, DatabaseParameter):
-                return sqlite_scan_parameter.ScanParameter(
-                    name=self._resolve_display_name(param.id),
-                    variable_id=param.id,
-                    scan_values=param.values,
-                )
             return sqlite_scan_parameter.ScanParameter(
                 name=self._resolve_display_name(param.id),
                 variable_id=param.id,
                 scan_values=param.values,
-                device_id=DeviceRepository.get_device_by_name(
-                    name=param.device_name
-                ).id,
+                device_id=DeviceRepository.get_device_by_name(name=param.device_name).id
+                if not isinstance(param, DatabaseParameter)
+                else None,
             )
 
         concretized_params = [
@@ -391,8 +385,9 @@ class SchedulerController(pydase.DataService):
             current_value = ParametersRepository.get_shared_parameter_by_id(
                 parameter_id=parameter_id
             )
-            if current_value is None:
-                return values
+
+        if current_value is None:
+            return values
 
         current_type = type(current_value)
         return [current_type(value) for value in values]
