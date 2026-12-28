@@ -14,6 +14,7 @@ import type { CSSProperties } from "react";
 import type { EChartsCoreOption, ECharts } from "echarts/core";
 import { useColorScheme } from "@mui/material";
 import { CanvasRenderer } from "echarts/renderers";
+import { installHeatmapRenderingFix } from "../utils/heatmapRendering";
 
 export interface ReactEChartsProps {
   option: EChartsCoreOption;
@@ -43,6 +44,8 @@ echarts.use([
   VisualMapComponent,
   BarChart,
 ]);
+
+installHeatmapRenderingFix();
 
 export function ReactECharts({
   option,
