@@ -1396,7 +1396,7 @@ def write_fit_result_by_job_id(
 ) -> None:
     """Write a fit result into the HDF5 file for a job.
 
-    Creates or overwrites the ``fits/<result_channel>`` group.
+    Keep the file's original layout. Only multi-device files group fits by device.
 
     Args:
         job_id: Job identifier.
@@ -1404,8 +1404,13 @@ def write_fit_result_by_job_id(
     """
     h5_path = get_result_path_by_job_id(job_id)
     with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
+        multi_device = h5file.attrs.get("version") == SCHEMA_VERSION
+        if not multi_device and any(device != "zedboard" for device, _ in fit_results):
+            raise ValueError("Legacy result files only support the zedboard device.")
         for device_id, fit_result in fit_results:
-            fits_group = h5file.require_group("fits").require_group(device_id)
+            fits_group = h5file.require_group("fits")
+            if multi_device:
+                fits_group = fits_group.require_group(device_id)
             channel = fit_result.result_channel
             if channel in fits_group:
                 del fits_group[channel]
@@ -1442,7 +1447,11 @@ def delete_fit_result_by_job_id(
     """
     h5_path = get_result_path_by_job_id(job_id)
     with h5_open(h5_path, HDF5FileMode.READ_WRITE_OR_FAIL) as h5file:
-        fits = h5file.get("fits", {}).get(device_id)
+        fits = h5file.get("fits", {})
+        if h5file.attrs.get("version") == SCHEMA_VERSION:
+            fits = fits.get(device_id)
+        elif device_id != "zedboard":
+            return
         if fits is not None and result_channel in fits:
             del fits[result_channel]
 

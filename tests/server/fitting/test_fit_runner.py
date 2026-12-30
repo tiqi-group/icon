@@ -52,6 +52,13 @@ class TestRunCurveFit:
         assert not result.success
         assert "Insufficient" in result.message
 
+    def test_rejects_degenerate_scan_after_range_filtering(self) -> None:
+        x = np.array([0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0, 3.0])
+        y = 2 * x**2 - 3 * x + 1
+        result = run_curve_fit(x, y, "ch1", "poly2", x_range=[2.5, 3.5])
+        assert not result.success
+        assert "Insufficient distinct scan values" in result.message
+
     def test_nan_data_filtered(self) -> None:
         x, y, _ = _synthetic_lorentzian(n=100, noise=0.01)
         y[10] = np.nan

@@ -4,12 +4,13 @@ from collections.abc import Sequence
 
 import pytz
 import sqlalchemy.orm
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, case, func, select, update
 
 from icon.config.config import get_config
 from icon.server.data_access.db_context.sqlite import engine
 from icon.server.data_access.job_list_item import JobListItemDict
 from icon.server.data_access.models.enums import JobRunStatus, JobStatus
+from icon.server.data_access.models.sqlite.device import Device
 from icon.server.data_access.models.sqlite.experiment_source import ExperimentSource
 from icon.server.data_access.models.sqlite.job import Job
 from icon.server.data_access.models.sqlite.job_run import JobRun
@@ -22,22 +23,51 @@ logger = logging.getLogger(__name__)
 timezone = pytz.timezone(get_config().date.timezone)
 
 
+def _realtime_scan_parameter() -> ColumnElement[bool]:
+    # The original migration can leave the text 'False', which the ORM's Boolean
+    # loader would otherwise read as true. Compare against SQLite's stored true.
+    return ScanParameter.realtime.is_(True)
+
+
+def _load_scan_parameters() -> sqlalchemy.orm.interfaces.LoaderOption:
+    # Keep job details consistent with the summary and fit inputs on migrated rows.
+    return sqlalchemy.orm.joinedload(Job.scan_parameters).with_expression(
+        ScanParameter.realtime, _realtime_scan_parameter()
+    )
+
+
+def _scan_axis() -> ColumnElement[bool]:
+    scan_values = ScanParameter.scan_values
+    # JSONEncodedList can store Python's non-finite numbers. Normalize them for
+    # SQLite versions that reject these literals, preserving only array length.
+    normalized_values = func.replace(
+        func.replace(scan_values, "Infinity", "0"), "NaN", "0"
+    )
+    return case(
+        (_realtime_scan_parameter(), True),
+        (func.json_valid(scan_values), func.json_array_length(scan_values) != 1),
+        else_=func.json_array_length(normalized_values) != 1,
+    )
+
+
 def _job_list_item(
     *,
     job_id: int,
     created: datetime.datetime,
     status: JobStatus,
     experiment_id: str,
-    num_scan_parameters: int,
+    scan_parameter_counts: tuple[int, int],
     run: tuple[int, JobRunStatus] | None,
 ) -> JobListItemDict:
     """Build a job list item from raw column values."""
+    num_scan_parameters, num_scan_axes = scan_parameter_counts
     return {
         "id": job_id,
         "created": SQLAlchemyDictEncoder.encode(created),
         "status": status.value,
         "experiment_id": experiment_id,
         "num_scan_parameters": num_scan_parameters,
+        "num_scan_axes": num_scan_axes,
         "run_id": run[0] if run is not None else None,
         "run_status": run[1].value if run is not None else None,
     }
@@ -154,7 +184,7 @@ class JobRepository:
                     .where(Job.id == job_id)
                     .options(
                         sqlalchemy.orm.joinedload(Job.experiment_source),
-                        sqlalchemy.orm.joinedload(Job.scan_parameters),
+                        _load_scan_parameters(),
                     )
                 )
                 .unique()
@@ -197,7 +227,7 @@ class JobRepository:
             stmt = (
                 select(Job)
                 .options(sqlalchemy.orm.joinedload(Job.experiment_source))
-                .options(sqlalchemy.orm.joinedload(Job.scan_parameters))
+                .options(_load_scan_parameters())
                 .order_by(Job.priority.asc())
                 .order_by(Job.created.asc())
             )
@@ -257,13 +287,18 @@ class JobRepository:
 
             job_ids = [row.id for row in rows]
 
-            scan_parameter_counts: dict[int, int] = dict(
-                session.execute(
-                    select(ScanParameter.job_id, func.count(ScanParameter.id))
+            scan_parameter_counts = {
+                job_id: (num_parameters, num_axes)
+                for job_id, num_parameters, num_axes in session.execute(
+                    select(
+                        ScanParameter.job_id,
+                        func.count(ScanParameter.id),
+                        func.count(ScanParameter.id).filter(_scan_axis()),
+                    )
                     .where(ScanParameter.job_id.in_(job_ids))
                     .group_by(ScanParameter.job_id)
-                ).all()  # type: ignore[arg-type]
-            )
+                )
+            }
 
             latest_runs: dict[int, tuple[int, JobRunStatus]] = {
                 run.job_id: (run.id, run.status)
@@ -280,11 +315,27 @@ class JobRepository:
                 created=row.created,
                 status=row.status,
                 experiment_id=row.experiment_id,
-                num_scan_parameters=scan_parameter_counts.get(row.id, 0),
+                scan_parameter_counts=scan_parameter_counts.get(row.id, (0, 0)),
                 run=latest_runs.get(row.id),
             )
             for row in rows
         ]
+
+    @staticmethod
+    def get_job_scan_parameter_plan(
+        *, job_id: int
+    ) -> Sequence[tuple[ScanParameter, bool, bool]]:
+        """Return parameter identities, realtime flags, and axis flags for a job."""
+        stmt = (
+            select(ScanParameter, _realtime_scan_parameter(), _scan_axis())
+            .where(ScanParameter.job_id == job_id)
+            .options(
+                sqlalchemy.orm.load_only(ScanParameter.variable_id),
+                sqlalchemy.orm.joinedload(ScanParameter.device).load_only(Device.name),
+            )
+        )
+        with sqlalchemy.orm.Session(engine) as session:
+            return session.execute(stmt).tuples().all()
 
     @staticmethod
     def get_job_by_id(
@@ -309,7 +360,7 @@ class JobRepository:
             if load_experiment_source:
                 stmt = stmt.options(sqlalchemy.orm.joinedload(Job.experiment_source))
             if load_scan_parameters:
-                stmt = stmt.options(sqlalchemy.orm.joinedload(Job.scan_parameters))
+                stmt = stmt.options(_load_scan_parameters())
 
             job = session.execute(stmt).unique().scalar_one()
             # Expunge explicitly so the returned instance is unambiguously

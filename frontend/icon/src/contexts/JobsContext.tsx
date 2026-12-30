@@ -3,6 +3,7 @@ import { Job } from "../types/Job";
 import { JobListItem } from "../types/JobListItem";
 import { JobRun } from "../types/JobRun";
 import { JobRunStatus } from "../types/enums";
+import { splitScanParameters } from "../utils/scanAxes";
 
 export interface JobUpdate {
   job_id: number;
@@ -29,6 +30,7 @@ export const jobToListItem = (job: Job): JobListItem => ({
   status: job.status,
   experiment_id: job.experiment_source.experiment_id,
   num_scan_parameters: job.scan_parameters.length,
+  num_scan_axes: splitScanParameters(job.scan_parameters).axes.length,
   // A newly submitted job has no run yet; `job_run.new` fills these in.
   run_id: null,
   run_status: null,

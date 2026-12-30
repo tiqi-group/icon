@@ -5,6 +5,7 @@ import { EChartsOption } from "echarts";
 import type { ECharts } from "echarts/core";
 import { useNotifications } from "@toolpad/core";
 import { ScanParameter } from "../types/ScanParameter";
+import { resultAxes, resultIndices } from "../utils/resultAxes";
 import {
   CHART_AXIS_NAME,
   CHART_GRID,
@@ -15,7 +16,10 @@ import {
   chartToolbox,
   wrapAxisNames,
 } from "../utils/chartLayout";
-import { buildResultChannelChartSeries } from "../utils/buildResultChannelChartSeries";
+import {
+  buildResultChannelChartSeries,
+  buildTimeChartSeries,
+} from "../utils/buildResultChannelChartSeries";
 import { build2DHeatmapData } from "../utils/build2DHeatmapData";
 import { formatDateTime, formatTime, hasDayBreak } from "../utils/timeUtils";
 import { useStoredFlags } from "../hooks/useStoredFlags";
@@ -29,6 +33,7 @@ interface ResultChannelPlotProps {
   repetitions: number | undefined;
   showRepetitions: boolean;
   scanParameters: ScanParameter[] | undefined;
+  scanPlan?: ScanParameter[];
   windowSize?: number | null;
   yRange?: { min: number | null; max: number | null };
   fits?: Record<string, FitResult>;
@@ -67,7 +72,8 @@ const ResultChannelPlot = ({
   channelNames,
   repetitions = 1,
   showRepetitions = false,
-  scanParameters = NO_SCAN_PARAMETERS,
+  scanParameters: axes = NO_SCAN_PARAMETERS,
+  scanPlan = axes,
   windowSize = null,
   yRange,
   fits = NO_FITS,
@@ -82,19 +88,19 @@ const ResultChannelPlot = ({
   // Traces hidden by clicking the legend, not used in 2D plots
   const [, setTraceHidden, hiddenTraces] = useStoredFlags(hiddenTracesKey);
 
-  const is2D = scanParameters.length === 2;
+  const is2D = axes.length === 2;
 
   // Long names are wrapped to the size of the chart. The option depends on the
   // wrapped names instead of the width, so that resizing the chart only recomputes
   // it when a name wraps differently.
   const { x: xAxisName, y: yAxisName } = useMemo(() => {
     const names = {
-      x: scanParameters[0]?.name,
-      y: is2D ? scanParameters[1].name : undefined,
+      x: axes[0]?.name,
+      y: is2D ? axes[1].name : undefined,
     };
     if (chartWidth === null) return names;
     return wrapAxisNames(names, chartWidth, is2D ? HEATMAP_GRID : CHART_GRID);
-  }, [scanParameters, is2D, chartWidth]);
+  }, [axes, is2D, chartWidth]);
 
   // Take main device for now:
   const rawResultChannels =
@@ -104,22 +110,14 @@ const ResultChannelPlot = ({
     if (!experimentData || Object.keys(experimentData.scan_parameters).length === 0)
       return {};
 
-    const scanParams = Object.entries(experimentData.scan_parameters);
-    const scanInfo = scanParams.map(([param, values]) => ({
-      name: param,
-      scanValues: Object.values(values) as string[] | number[],
-    }));
-
-    const timestampEntry = scanInfo.find((param) => param.name === "timestamp");
-
+    const timestamps = (experimentData.scan_parameters.timestamp ?? {}) as Record<
+      string,
+      string
+    >;
     const resultChannels = Object.entries(rawResultChannels)
       .filter(([name]) => channelNames.includes(name))
-      .map(([name, data]) => ({
-        name,
-        data: Object.values(data),
-      }));
-
-    let xAxisData: string[] | number[];
+      .map(([name, data]) => ({ name, data }));
+    const indices = resultIndices(rawResultChannels, channelNames);
     const xAxis: EChartsOption["xAxis"] = {
       ...CHART_AXIS_NAME,
       minorTick: { show: true },
@@ -147,90 +145,35 @@ const ResultChannelPlot = ({
     };
     const title = chartTitle(titleText, subtitle);
     let chartSeries: EChartsOption["series"] = [];
-    const nOrdinaryParameters =
-      scanParameters.length -
-      scanParameters.reduce((total, param) => (param.realtime ? total + 1 : total), 0);
 
-    if (nOrdinaryParameters === 0 && timestampEntry) {
-      let tsValues = timestampEntry.scanValues as string[];
-      let channels = resultChannels;
-
-      if (windowSize != null && tsValues.length > windowSize) {
-        tsValues = tsValues.slice(-windowSize);
-        channels = resultChannels.map((ch) => ({
-          name: ch.name,
-          data: ch.data.slice(-windowSize),
-        }));
-      }
-
-      xAxisData = tsValues;
-      Object.assign(xAxis, { type: "time", name: "Time", ...timeAxisProps(xAxisData) });
-
-      const fullDataSet = xAxisData.map((xVal, index) => [
-        xVal,
-        ...channels.map((ch) => ch.data[index]),
-      ]);
-
-      chartSeries = channels.map((channel, index) => ({
-        name: channel.name,
-        type: "line",
-        clip: true,
-        sampling: "minmax",
-        encode: { x: 0, y: index + 1 },
-        data: fullDataSet,
-        showSymbol: false,
-      }));
-    } else if (scanParameters.length === 1) {
-      xAxis.type = "value";
+    if (axes.length === 0 || (axes.length === 1 && axes[0].realtime)) {
+      const { times, series } = buildTimeChartSeries(
+        timestamps,
+        indices,
+        resultChannels,
+        windowSize,
+      );
+      Object.assign(xAxis, { type: "time", name: "Time", ...timeAxisProps(times) });
+      chartSeries = series;
+    } else if (axes.length === 1) {
+      const [axis] = resultAxes(axes, scanPlan, experimentData.scan_parameters);
       xAxis.name = xAxisName;
-      xAxis.axisLabel = { formatter: formatAxisLabel };
-
-      const ordinaryScanEntry = scanInfo.find((param) => param.name !== "timestamp");
-
-      if (
-        windowSize != null &&
-        ordinaryScanEntry &&
-        resultChannels[0]?.data.length > windowSize
-      ) {
-        const observedX = (ordinaryScanEntry.scanValues as number[]).slice(-windowSize);
-        const channels = resultChannels.map((ch) => ({
-          name: ch.name,
-          data: ch.data.slice(-windowSize),
-        }));
-
-        xAxisData = observedX;
-
-        const fullDataSet = observedX
-          .map((xVal, index) => [xVal, ...channels.map((ch) => ch.data[index])])
-          .sort((a, b) => (a[0] as number) - (b[0] as number));
-
-        chartSeries = channels.map((channel, index) => ({
-          name: channel.name,
-          type: "line",
-          clip: true,
-          sampling: "minmax",
-          encode: { x: 0, y: index + 1 },
-          data: fullDataSet,
-          showSymbol: true,
-          lineStyle: { width: 2 },
-        }));
+      if (axis.scan_values.every(Number.isFinite)) {
+        xAxis.type = "value";
+        xAxis.axisLabel = { formatter: formatAxisLabel };
       } else {
-        xAxisData = scanParameters[0].scan_values;
-
-        chartSeries = buildResultChannelChartSeries(
-          xAxisData,
-          resultChannels,
-          repetitions,
-          showRepetitions,
-        );
+        xAxis.type = "category";
       }
-    } else if (scanParameters.length === 2) {
-      const [xScan, yScan] = scanParameters;
-      const timestamps = (experimentData.scan_parameters["timestamp"] ?? {}) as Record<
-        string,
-        string
-      >;
-
+      chartSeries = buildResultChannelChartSeries(
+        axis,
+        indices,
+        resultChannels,
+        repetitions,
+        showRepetitions,
+        windowSize,
+      );
+    } else if (axes.length === 2) {
+      const [xScan, yScan] = axes;
       const xCategories = xScan.realtime
         ? undefined
         : [...new Set(xScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
@@ -238,12 +181,10 @@ const ResultChannelPlot = ({
         ? undefined
         : [...new Set(yScan.scan_values)].sort((a, b) => a - b).map((v) => String(v));
 
-      // The result channels are stored together, so they share their data point
-      // indices and one set of positions serves all of them.
       const { points, sweepLabels } = build2DHeatmapData(
         { realtime: xScan.realtime, scanValues: xScan.scan_values },
         { realtime: yScan.realtime, scanValues: yScan.scan_values },
-        Object.keys(rawResultChannels[resultChannels[0]?.name] ?? {}).map(Number),
+        indices,
         timestamps,
       );
       const series = resultChannels.map(({ name }) => ({
@@ -266,7 +207,7 @@ const ResultChannelPlot = ({
         resultChannels.find((rc) => rc.name === activeChannelName) ?? resultChannels[0];
       let vmMin = Infinity;
       let vmMax = -Infinity;
-      for (const v of activeChannel?.data ?? []) {
+      for (const v of Object.values(activeChannel?.data ?? {})) {
         if (Number.isFinite(v)) {
           if (v < vmMin) vmMin = v;
           if (v > vmMax) vmMax = v;
@@ -353,7 +294,7 @@ const ResultChannelPlot = ({
     }
 
     // Add fit curve overlays for 1D scans
-    if (scanParameters.length === 1 && fits) {
+    if (axes.length === 1 && !axes[0].realtime && fits) {
       for (const [channelName, fitResult] of Object.entries(fits)) {
         if (!fitResult.success || !fitResult.fit_curve) continue;
         if (!channelNames.includes(channelName)) continue;
@@ -394,7 +335,8 @@ const ResultChannelPlot = ({
     experimentData,
     titleText,
     subtitle,
-    scanParameters,
+    axes,
+    scanPlan,
     repetitions,
     showRepetitions,
     windowSize,
@@ -477,6 +419,10 @@ const ResultChannelPlot = ({
         chart.dispatchAction({ type: "legendSelect", name });
     appliedHiddenTraces.current = hiddenTraces;
   }, [chart, is2D, hiddenTraces]);
+
+  if (axes.length > 2) {
+    return <div>Use Table to inspect scans with more than two axes.</div>;
+  }
 
   return (
     <>
