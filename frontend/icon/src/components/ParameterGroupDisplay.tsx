@@ -6,7 +6,7 @@ import { Combobox } from "./parameterComponents/Combobox";
 import { useScanContext } from "../hooks/useScanContext";
 import { getScanIndex } from "../utils/scanUtils";
 import { useResponsiveGridColumns } from "../hooks/useResponsiveGridColumns";
-import { ParameterMetadata } from "../types/ExperimentMetadata";
+import { ParameterMetadata, ParameterValueType } from "../types/ExperimentMetadata";
 import { ParameterValue } from "../types/ExperimentData";
 
 interface ParameterGroupDisplayProps {
@@ -17,6 +17,9 @@ interface ParameterGroupDisplayProps {
   namespace?: string;
   displayGroup?: string;
   readOnly?: boolean;
+  /** Job-specific values override the recorded defaults on result pages only. */
+  readOnlyFixedValues?: ReadonlyMap<string, ParameterValueType>;
+  readOnlyScanKeys?: string[];
 }
 
 const extractNamespaceFromParamId = (parameterId: string): string | null => {
@@ -32,6 +35,8 @@ export const ParameterGroupDisplay = ({
   parameters,
   values,
   readOnly = false,
+  readOnlyFixedValues,
+  readOnlyScanKeys,
 }: ParameterGroupDisplayProps) => {
   const { scannedParamKeys, handleRightClick } = useScanContext();
   const gridTemplateColumns = useResponsiveGridColumns();
@@ -52,19 +57,33 @@ export const ParameterGroupDisplay = ({
       }}
     >
       {sortedParameters.map(([paramId, paramMetadata]) => {
-        const scanIndex = getScanIndex(paramId, scannedParamKeys);
-        const value = values?.[paramId]?.value;
+        const scanIndex = getScanIndex(
+          paramId,
+          readOnly ? (readOnlyScanKeys ?? scannedParamKeys) : scannedParamKeys,
+        );
+        const fixed = readOnly ? readOnlyFixedValues?.get(paramId) : undefined;
+        const value = fixed ?? values?.[paramId]?.value;
 
         if (readOnly || paramMetadata.read_only) {
           return (
             <Output
               id={paramId}
               key={paramId}
-              label={paramMetadata.display_name}
+              label={
+                fixed !== undefined && paramMetadata.unit
+                  ? `${paramMetadata.display_name} (${paramMetadata.unit})`
+                  : paramMetadata.display_name
+              }
               value={value}
               defaultValue={paramMetadata.default_value}
               scanIndex={scanIndex}
-              description={paramMetadata.read_only ? `Read-only\n${paramId}` : paramId}
+              description={
+                fixed !== undefined
+                  ? `Fixed for this job\n${paramId}`
+                  : paramMetadata.read_only
+                    ? `Read-only\n${paramId}`
+                    : paramId
+              }
             />
           );
         }

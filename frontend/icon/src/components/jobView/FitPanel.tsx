@@ -24,6 +24,7 @@ import { ExpandMore } from "@mui/icons-material";
 import { useNotifications } from "@toolpad/core";
 import { ExperimentData, FitResult } from "../../types/ExperimentData";
 import { ScanParameter } from "../../types/ScanParameter";
+import { fitUpdateParameterId } from "../../utils/resultAxes";
 import { runMethod } from "../../socket";
 import { useBrowserSetting } from "../../hooks/useBrowserSetting";
 import {
@@ -39,7 +40,7 @@ interface FitPanelProps {
   experimentSourceId: number;
   experimentData: ExperimentData;
   clickedX: number | null;
-  scanParameters?: ScanParameter[];
+  scanParameter: ScanParameter;
 }
 
 export default function FitPanel({
@@ -47,7 +48,7 @@ export default function FitPanel({
   experimentSourceId,
   experimentData,
   clickedX,
-  scanParameters = [],
+  scanParameter,
 }: FitPanelProps) {
   const notifications = useNotifications();
   // Take main device for now:
@@ -74,7 +75,6 @@ export default function FitPanel({
   const [initOverrides, setInitOverrides] = useState<Record<string, string>>({});
   const [fitting, setFitting] = useState(false);
 
-  const [updateParamId, setUpdateParamId] = useState<string>("");
   const [updateValue, setUpdateValue] = useState<string>("");
 
   // Reset form state when switching jobs
@@ -82,17 +82,15 @@ export default function FitPanel({
     setInitOverrides({});
     setXMin("");
     setXMax("");
-    setUpdateParamId("");
     setUpdateValue("");
   }, [jobId]);
 
   const fit: FitResult | undefined = deviceData?.fits?.[selectedChannel];
   const paramNames = FIT_PARAM_NAMES[funcType] ?? [];
 
-  // Non-realtime scan parameters (the ones relevant for fitting)
-  const ordinaryScanParams = scanParameters.filter((sp) => !sp.realtime);
+  const updateParamId = fitUpdateParameterId(scanParameter);
 
-  // Pre-fill update parameter and value when a new fit arrives
+  // Pre-fill the update value when a new fit arrives
   const defaultParam = fit?.success
     ? FIT_DEFAULT_UPDATE_PARAM[fit.func_type]
     : undefined;
@@ -103,9 +101,6 @@ export default function FitPanel({
 
   useEffect(() => {
     if (!fit?.success) return;
-    if (ordinaryScanParams.length > 0 && !updateParamId) {
-      setUpdateParamId(ordinaryScanParams[0].variable_id);
-    }
     if (defaultValue !== undefined) {
       setUpdateValue(String(defaultValue));
     }
@@ -156,9 +151,7 @@ export default function FitPanel({
 
   const handleUpdateParameter = () => {
     if (!updateParamId || updateValue === "") return;
-    const displayName =
-      ordinaryScanParams.find((sp) => sp.variable_id === updateParamId)?.name ??
-      updateParamId;
+    const displayName = scanParameter.name || updateParamId;
     runMethod(
       "parameters.update_parameter_by_id",
       [updateParamId, parseFloat(updateValue)],
@@ -333,20 +326,18 @@ export default function FitPanel({
                 </Typography>
                 <Grid container spacing={1} alignItems="center" sx={{ mt: 0.5 }}>
                   <Grid size={{ xs: 5 }}>
-                    <FormControl fullWidth size="small">
-                      <InputLabel>Parameter</InputLabel>
-                      <Select
-                        value={updateParamId}
-                        label="Parameter"
-                        onChange={(e) => setUpdateParamId(e.target.value)}
-                      >
-                        {ordinaryScanParams.map((sp) => (
-                          <MenuItem key={sp.variable_id} value={sp.variable_id}>
-                            {sp.name}
-                          </MenuItem>
-                        ))}
-                      </Select>
-                    </FormControl>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Parameter"
+                      value={scanParameter.name || scanParameter.variable_id}
+                      slotProps={{ input: { readOnly: true } }}
+                      helperText={
+                        updateParamId
+                          ? undefined
+                          : "Device parameters cannot be updated here."
+                      }
+                    />
                   </Grid>
                   <Grid size={{ xs: 4 }}>
                     <TextField

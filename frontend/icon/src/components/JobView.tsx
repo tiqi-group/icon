@@ -31,12 +31,19 @@ import { ExperimentMetadata } from "../types/ExperimentMetadata";
 import { SerializedObject } from "../types/SerializedObject";
 import { JobRunStatus, JobStatus } from "../types/enums";
 import { deserialize } from "../utils/deserializer";
+import {
+  groupFixedSettings,
+  scanParameterKey,
+  splitScanParameters,
+} from "../utils/scanAxes";
+import { fittingAxis } from "../utils/resultAxes";
 import { updateJobParams } from "../utils/updateJobParams";
 import { cancelJob } from "../utils/cancelJob";
 import { pauseJob } from "../utils/pauseJob";
 import { resumeJob } from "../utils/resumeJob";
 import HistogramPlot from "./jobView/HistogramPlot";
 import FitPanel from "./jobView/FitPanel";
+import { FixedScanSettings } from "./jobView/FixedScanSettings";
 
 const PLOT_CARD_CONTENT_SX = {
   padding: 1,
@@ -104,8 +111,17 @@ export const JobView = ({
   const jobInfo = useJobInfo(jobId);
   const jobRunInfo = useJobRunInfo(jobId);
   const { experimentData, experimentDataError, loading } = useExperimentData(jobId);
-  const is1D = jobInfo?.scan_parameters.length === 1;
-  const is2D = (jobInfo?.scan_parameters.length ?? 0) >= 2;
+  const { axes, fixed } = useMemo(
+    () => splitScanParameters(jobInfo?.scan_parameters),
+    [jobInfo?.scan_parameters],
+  );
+  const { localValues, separate } = useMemo(
+    () => groupFixedSettings(fixed, experimentMetadata?.parameters),
+    [fixed, experimentMetadata?.parameters],
+  );
+  const is1D = axes.length === 1 && !axes[0].realtime;
+  const is2D = axes.length >= 2;
+  const fitAxis = showFitPanel ? fittingAxis(axes) : undefined;
 
   const [defaultWindowSize] = useBrowserSetting<number>(
     "defaultWindowSize",
@@ -458,6 +474,12 @@ export const JobView = ({
           </Card>
         </Grid>
 
+        {separate.length > 0 && (
+          <Grid size={{ xs: 12 }}>
+            <FixedScanSettings key={jobId} fixed={separate} />
+          </Grid>
+        )}
+
         {loading && <StatusCard message="Loading data..." showSpinner />}
 
         {!loading &&
@@ -582,7 +604,8 @@ export const JobView = ({
                     <ResultChannelTable
                       experimentData={experimentData}
                       channelNames={win.channel_names}
-                      scanParameters={jobInfo?.scan_parameters}
+                      scanParameters={axes}
+                      scanPlan={jobInfo?.scan_parameters}
                       windowSize={is2D ? null : effectiveWindowSize}
                     />
                   ) : (
@@ -597,11 +620,12 @@ export const JobView = ({
                       )}
                       repetitions={jobInfo?.repetitions}
                       showRepetitions={showRepetitions}
-                      scanParameters={jobInfo?.scan_parameters}
+                      scanParameters={axes}
+                      scanPlan={jobInfo?.scan_parameters}
                       windowSize={effectiveWindowSize}
                       yRange={yRange}
-                      fits={showFitPanel && is1D ? deviceData.fits : undefined}
-                      onChartClick={showFitPanel && is1D ? handleChartClick : undefined}
+                      fits={fitAxis ? deviceData.fits : undefined}
+                      onChartClick={fitAxis ? handleChartClick : undefined}
                       hiddenTracesKey={`hiddenTraces_${jobInfo?.experiment_source_id}_${win.name}`}
                     />
                   ))}
@@ -609,14 +633,14 @@ export const JobView = ({
             </Card>
           </Grid>
         ))}
-        {showFitPanel && is1D && jobId && jobInfo?.status === JobStatus.PROCESSED && (
+        {fitAxis && jobId && jobInfo?.status === JobStatus.PROCESSED && (
           <Grid size={{ xs: 12 }}>
             <FitPanel
               jobId={jobId}
               experimentSourceId={jobInfo.experiment_source_id}
               experimentData={experimentData}
               clickedX={clickedX}
-              scanParameters={jobInfo?.scan_parameters}
+              scanParameter={fitAxis}
             />
           </Grid>
         )}
@@ -640,6 +664,7 @@ export const JobView = ({
                     color="primary"
                     disabled={jobInfo === null}
                     size="small"
+                    title="Refresh the running job from the parameter database. Submitted scan values still take precedence."
                     onClick={() => {
                       if (jobId) updateJobParams(Number(jobId));
                     }}
@@ -686,6 +711,8 @@ export const JobView = ({
                           displayGroup={displayGroup}
                           parameters={parameters}
                           values={experimentData.parameters}
+                          readOnlyFixedValues={localValues}
+                          readOnlyScanKeys={axes.map(scanParameterKey)}
                           readOnly={true}
                         />
                       )}

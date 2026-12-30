@@ -12,6 +12,7 @@ import {
 } from "@mui/material";
 import { ExperimentData } from "../../types/ExperimentData";
 import { ScanParameter } from "../../types/ScanParameter";
+import { resultAxes, resultIndices } from "../../utils/resultAxes";
 import { formatDateTime, formatTime, hasDayBreak } from "../../utils/timeUtils";
 
 const TIMESTAMP_KEY = "timestamp";
@@ -43,55 +44,39 @@ function formatCell(value: number | boolean | string | undefined): string {
 /**
  * Tabular view of the scalar result-channel data behind a plot window.
  *
- * Renders one row per data-point index, with columns for every scan parameter
- * (timestamp first) followed by each result channel in this window. It consumes
+ * Renders one row per data-point index, with the timestamp, ordinary scan axes
+ * in plan order, and each result channel in this window. It consumes
  * the same (already truncated) `experimentData` that feeds `ResultChannelPlot`,
  * so no additional data fetching is required.
  */
 export const ResultChannelTable = ({
   experimentData,
   channelNames,
-  scanParameters,
+  scanParameters: axes = [],
+  scanPlan = axes,
   windowSize = null,
 }: {
   experimentData: ExperimentData;
   channelNames: string[];
   scanParameters?: ScanParameter[];
+  scanPlan?: ScanParameter[];
   windowSize?: number | null;
 }) => {
-  // Human-readable label for a scan-parameter key, falling back to the raw key.
-  const scanParamLabel = useMemo(() => {
-    const labels: Record<string, string> = {};
-    for (const param of scanParameters ?? []) {
-      labels[param.variable_id] = param.name || param.variable_id;
-    }
-    return labels;
-  }, [scanParameters]);
-
-  // Column order for scan parameters: timestamp first, then the rest.
-  const scanParamKeys = useMemo(() => {
-    const keys = Object.keys(experimentData.scan_parameters ?? {});
-    return keys.sort((a, b) => {
-      if (a === TIMESTAMP_KEY) return -1;
-      if (b === TIMESTAMP_KEY) return 1;
-      return a.localeCompare(b);
-    });
-  }, [experimentData.scan_parameters]);
+  const columns = useMemo(
+    () =>
+      resultAxes(axes, scanPlan, experimentData.scan_parameters).filter(
+        (axis) => !axis.realtime,
+      ),
+    [axes, scanPlan, experimentData.scan_parameters],
+  );
 
   // take main device for now:
   const deviceData = experimentData?.device_data?.[0];
   // Row indices: union of data-point indices present across this window's channels.
-  const allIndices = useMemo(() => {
-    const indices = new Set<number>();
-    for (const channel of channelNames) {
-      const channelData = deviceData.readouts.result_channels?.[channel];
-      if (!channelData) continue;
-      for (const key of Object.keys(channelData)) {
-        indices.add(Number(key));
-      }
-    }
-    return Array.from(indices).sort((a, b) => a - b);
-  }, [deviceData.readouts.result_channels, channelNames]);
+  const allIndices = useMemo(
+    () => resultIndices(deviceData.readouts.result_channels, channelNames),
+    [deviceData.readouts.result_channels, channelNames],
+  );
 
   const rowIndices = allIndices
     .slice(-Math.min(windowSize ?? MAX_ROWS, MAX_ROWS))
@@ -115,11 +100,11 @@ export const ResultChannelTable = ({
           <TableHead>
             <TableRow>
               <TableCell>#</TableCell>
-              {scanParamKeys.map((key) => {
-                const label =
-                  key === TIMESTAMP_KEY ? "timestamp" : (scanParamLabel[key] ?? key);
+              <TableCell>{TIMESTAMP_KEY}</TableCell>
+              {columns.map((axis) => {
+                const label = axis.name || axis.variable_id;
                 return (
-                  <TableCell key={`param-${key}`} title={label}>
+                  <TableCell key={axis.id} title={label}>
                     <Box sx={headerLabelSx}>{label}</Box>
                   </TableCell>
                 );
@@ -137,16 +122,16 @@ export const ResultChannelTable = ({
               return (
                 <TableRow key={idx}>
                   <TableCell>{idx}</TableCell>
-                  {scanParamKeys.map((paramKey) => {
-                    const value = experimentData.scan_parameters[paramKey]?.[key];
-                    return (
-                      <TableCell key={`param-${paramKey}`}>
-                        {paramKey === TIMESTAMP_KEY && value !== undefined
-                          ? formatTimestamp(String(value))
-                          : formatCell(value)}
-                      </TableCell>
-                    );
-                  })}
+                  <TableCell>
+                    {timestamps?.[key] !== undefined
+                      ? formatTimestamp(String(timestamps[key]))
+                      : "—"}
+                  </TableCell>
+                  {columns.map((axis) => (
+                    <TableCell key={axis.id}>
+                      {formatCell(axis.observed[key])}
+                    </TableCell>
+                  ))}
                   {channelNames.map((channel) => (
                     <TableCell key={`channel-${channel}`} align="right">
                       {formatCell(deviceData.readouts.result_channels[channel]?.[key])}

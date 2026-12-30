@@ -22,6 +22,7 @@ import { JobStatus } from "../types/enums";
 import { JobStatusIndicator } from "../components/JobStatusIndicator";
 import { openJobWindow, openVisualizerWindow } from "../utils/windowUtils";
 import { getExperimentNameFromExperimentId } from "../utils/experimentUtils";
+import { scanLabel } from "../utils/scanAxes";
 
 type GroupName = "In Progress" | "Queued" | "Finished";
 
@@ -169,11 +170,7 @@ export function DataPage() {
                           log={null}
                         />
                         <ListItemText
-                          primary={`${getExperimentNameFromExperimentId(job.experiment_id)} (${
-                            job.num_scan_parameters === 0
-                              ? "continuous scan"
-                              : `${job.num_scan_parameters}d scan`
-                          })`}
+                          primary={`${getExperimentNameFromExperimentId(job.experiment_id)} (${scanLabel(job)})`}
                           secondary={formattedTime}
                         />
                       </ListItemButton>
@@ -216,7 +213,7 @@ export function DataPage() {
             {loading ? (
               <div style={{ padding: 16 }}>Loading...</div>
             ) : (
-              <JobView jobId={selectedJobId} showFitPanel />
+              <JobView key={selectedJobId} jobId={selectedJobId} showFitPanel />
             )}
           </div>
         ) : (
