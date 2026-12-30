@@ -17,6 +17,7 @@ import {
 } from "../utils/chartLayout";
 import { buildResultChannelChartSeries } from "../utils/buildResultChannelChartSeries";
 import { build2DHeatmapData } from "../utils/build2DHeatmapData";
+import { formatScanAxisLabel } from "../utils/formatScanAxisLabel";
 import { formatDateTime, formatTime, hasDayBreak } from "../utils/timeUtils";
 import { useStoredFlags } from "../hooks/useStoredFlags";
 
@@ -183,7 +184,12 @@ const ResultChannelPlot = ({
     } else if (scanParameters.length === 1) {
       xAxis.type = "value";
       xAxis.name = xAxisName;
-      xAxis.axisLabel = { formatter: formatAxisLabel };
+      xAxis.axisLabel = {
+        ...xAxis.axisLabel,
+        formatter: formatAxisLabel,
+        showMinLabel: true,
+        showMaxLabel: true,
+      };
 
       const ordinaryScanEntry = scanInfo.find((param) => param.name !== "timestamp");
 
@@ -281,7 +287,7 @@ const ResultChannelPlot = ({
       );
 
       const categoryAxisProps = {
-        axisLabel: { formatter: formatAxisLabel },
+        axisLabel: { formatter: formatScanAxisLabel },
       };
 
       return {
