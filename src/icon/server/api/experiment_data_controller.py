@@ -3,9 +3,10 @@ import json
 from dataclasses import asdict
 from typing import Any
 
-import numpy as np
 import pydase
+from sqlalchemy.exc import NoResultFound
 
+from icon.server.data_access.experiment_data import FitResult
 from icon.server.data_access.repositories.experiment_data_repository import (
     DEFAULT_MAX_TRANSFER_BYTES,
     ExperimentDataRepository,
@@ -13,9 +14,46 @@ from icon.server.data_access.repositories.experiment_data_repository import (
     write_fit_result_by_job_id,
 )
 from icon.server.fitting import run_curve_fit
+from icon.server.fitting.fit_runner import make_fit_error
+from icon.server.fitting.scan_axis import FitInputError, FitScanAxis, aligned_fit_data
 from icon.server.web_server.socketio_emit_queue import emit_queue
 
 __all__ = ["ExperimentDataController"]
+
+
+def _run_job_fit(
+    *,
+    job_id: int,
+    device_id: str,
+    result_channel: str,
+    func_type: str,
+    x_range: list[float] | None,
+    init: dict[str, float] | None,
+) -> FitResult:
+    try:
+        axis = FitScanAxis.for_job(job_id)
+        data = ExperimentDataRepository.get_experiment_data_by_job_id(job_id=job_id)
+        x, y = aligned_fit_data(
+            data, axis.recorded_values(data), device_id, result_channel
+        )
+    except FitInputError as exc:
+        return make_fit_error(result_channel, func_type, x_range, init or {}, str(exc))
+    except NoResultFound:
+        return make_fit_error(
+            result_channel,
+            func_type,
+            x_range,
+            init or {},
+            "No recorded data for this job.",
+        )
+    return run_curve_fit(
+        x=x,
+        y=y,
+        result_channel=result_channel,
+        func_type=func_type,  # type: ignore[arg-type]
+        x_range=x_range,
+        init=init,
+    )
 
 
 class ExperimentDataController(pydase.DataService):
@@ -119,43 +157,12 @@ class ExperimentDataController(pydase.DataService):
         Returns:
             Serialised FitResult dict.
         """
-        data = await asyncio.to_thread(
-            ExperimentDataRepository.get_experiment_data_by_job_id,
-            job_id=job_id,
-        )
-
-        # Find the first non-timestamp scan parameter for x-values
-        scan_param_name = next(
-            (p for p in data.scan_parameters if p != "timestamp"), None
-        )
-        if scan_param_name is None:
-            return asdict(
-                run_curve_fit(
-                    x=np.array([]),
-                    y=np.array([]),
-                    result_channel=result_channel,
-                    func_type=func_type,  # type: ignore[arg-type]
-                )
-            )
-
-        scan_values = data.scan_parameters[scan_param_name]
-        channel_values = next(
-            d.readouts.result_channels.get(result_channel, {})
-            for d in data.device_data
-            if d.device_id == device_id
-        )
-
-        # Build aligned x, y arrays sorted by index
-        indices = sorted(set(scan_values.keys()) & set(channel_values.keys()))
-        x = np.array([float(scan_values[i]) for i in indices])
-        y = np.array([float(channel_values[i]) for i in indices])
-
         fit_result = await asyncio.to_thread(
-            run_curve_fit,
-            x=x,
-            y=y,
+            _run_job_fit,
+            job_id=job_id,
+            device_id=device_id,
             result_channel=result_channel,
-            func_type=func_type,  # type: ignore[arg-type]
+            func_type=func_type,
             x_range=x_range,
             init=init,
         )

@@ -19,6 +19,7 @@ from icon.server.data_access.experiment_data import (
     ExperimentDataPoint,
     ExperimentDeviceData,
     ExperimentDeviceDataPoint,
+    FitResult,
     HardwareProcessingError,
     ParameterValue,
     PlotWindowMetadata,
@@ -357,6 +358,40 @@ def test_legacy_experiment_data_loading() -> None:
             h5file, include_hardware_instructions=True, include_all_shots=True
         )
     assert experiment_data == expected_experiment_data
+
+
+def test_fit_round_trip_preserves_legacy_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy.h5"
+    with h5py.File(path, "w") as h5file:
+        prepare_legacy_h5(h5file)
+        original = experiment_data_repository.load_experiment_data(h5file)
+    monkeypatch.setattr(
+        experiment_data_repository, "get_result_path_by_job_id", lambda _: path
+    )
+    fit = FitResult(
+        result_channel="raw counts",
+        func_type="poly2",
+        x_range=None,
+        init={},
+        result={"a": 1.0},
+        goodness={},
+        success=True,
+        message="ok",
+    )
+    experiment_data_repository.write_fit_result_by_job_id(
+        job_id=1, fit_results=[("zedboard", fit)]
+    )
+    with h5py.File(path) as h5file:
+        data = experiment_data_repository.load_experiment_data(h5file)
+    assert data.device_data[0].fits == {"raw counts": fit}
+
+    experiment_data_repository.delete_fit_result_by_job_id(
+        job_id=1, device_id="zedboard", result_channel="raw counts"
+    )
+    with h5py.File(path) as h5file:
+        assert experiment_data_repository.load_experiment_data(h5file) == original
 
 
 class MockScanParameter:

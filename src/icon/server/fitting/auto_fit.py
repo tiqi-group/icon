@@ -6,8 +6,6 @@ import logging
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 from icon.server.data_access.models.enums import JobStatus
 from icon.server.data_access.repositories.experiment_data_repository import (
     ExperimentDataRepository,
@@ -16,6 +14,7 @@ from icon.server.data_access.repositories.experiment_data_repository import (
 )
 from icon.server.data_access.repositories.job_repository import JobRepository
 from icon.server.fitting.fit_runner import run_curve_fit
+from icon.server.fitting.scan_axis import FitInputError, FitScanAxis, aligned_fit_data
 from icon.server.web_server.socketio_emit_queue import emit_queue
 
 if TYPE_CHECKING:
@@ -37,11 +36,14 @@ def try_auto_fit(job_id: int, experiment_source_id: int) -> None:
     """
     try:
         _auto_fit(job_id, experiment_source_id)
+    except FitInputError as exc:
+        logger.debug("Skipping auto-fit for job %d: %s", job_id, exc)
     except Exception:
         logger.exception("Auto-fit failed for job %d", job_id)
 
 
 def _auto_fit(job_id: int, experiment_source_id: int) -> None:
+    axis = FitScanAxis.for_job(job_id)
     previous_job_id = _find_previous_job_with_fit(
         experiment_source_id, exclude_job_id=job_id
     )
@@ -57,15 +59,13 @@ def _auto_fit(job_id: int, experiment_source_id: int) -> None:
         max_transfer_bytes=2**62,
     )
 
-    scan_param_name = next((p for p in data.scan_parameters if p != "timestamp"), None)
-    if scan_param_name is None:
-        return
+    scan_values = axis.recorded_values(data)
 
     for device_id, device in previous_fits.items():
         for channel_name, fit_data in device.items():
             if fit_data.success and fit_data.func_type:
                 _fit_channel(
-                    job_id, device_id, data, scan_param_name, channel_name, fit_data
+                    job_id, device_id, data, scan_values, channel_name, fit_data
                 )
 
 
@@ -73,27 +73,16 @@ def _fit_channel(
     job_id: int,
     device_id: str,
     data: ExperimentData,
-    scan_param_name: str,
+    scan_values: dict[int, str | float],
     channel_name: str,
     fit_data: FitResult,
 ) -> None:
     """Run a single auto-fit for one channel and persist the result."""
     try:
-        result_channels = next(
-            d.readouts.result_channels
-            for d in data.device_data
-            if d.device_id == device_id
-        )
-    except StopIteration:
+        x, y = aligned_fit_data(data, scan_values, device_id, channel_name)
+    except FitInputError as exc:
+        logger.debug("Skipping auto-fit for job %d: %s", job_id, exc)
         return
-    channel_values = result_channels.get(channel_name, {})
-    if not channel_values:
-        return
-
-    scan_values = data.scan_parameters[scan_param_name]
-    indices = sorted(set(scan_values.keys()) & set(channel_values.keys()))
-    x = np.array([float(scan_values[i]) for i in indices])
-    y = np.array([float(channel_values[i]) for i in indices])
 
     func_type = fit_data.func_type
     fit_result = run_curve_fit(

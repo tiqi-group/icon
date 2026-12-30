@@ -47,7 +47,7 @@ def _compute_goodness(
     return {"r2": r2, "chi2_red": chi2_red, "aic": aic, "bic": bic}
 
 
-def _make_error(
+def make_fit_error(
     result_channel: str,
     func_type: str,
     x_range: list[float] | None,
@@ -87,7 +87,7 @@ def run_curve_fit(  # noqa: C901
 ) -> FitResult:
     """Run a curve fit on the given data."""
     if func_type not in FIT_MODELS:
-        return _make_error(
+        return make_fit_error(
             result_channel,
             func_type,
             x_range,
@@ -101,12 +101,23 @@ def run_curve_fit(  # noqa: C901
 
     min_points = len(model.param_names) + 1
     if len(x) < min_points:
-        return _make_error(
+        return make_fit_error(
             result_channel,
             func_type,
             x_range,
             init or {},
             f"Insufficient data points: {len(x)} (need at least {min_points})",
+        )
+
+    num_distinct_x = len(np.unique(x))
+    if num_distinct_x < len(model.param_names):
+        return make_fit_error(
+            result_channel,
+            func_type,
+            x_range,
+            init or {},
+            f"Insufficient distinct scan values: {num_distinct_x} "
+            f"(need at least {len(model.param_names)})",
         )
 
     # Build initial guess: merge user overrides on top of auto-guess
@@ -121,7 +132,7 @@ def run_curve_fit(  # noqa: C901
     try:
         popt, _ = curve_fit(model.func, x, y, p0=p0, maxfev=_MAX_FIT_EVALS)
     except (RuntimeError, ValueError) as exc:
-        return _make_error(
+        return make_fit_error(
             result_channel,
             func_type,
             x_range,

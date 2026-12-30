@@ -13,7 +13,9 @@ class JobListItemDict(TypedDict):
     experiment_id: str
     """Identifier of the experiment this job runs."""
     num_scan_parameters: int
-    """Number of scanned parameters, rendered as the scan dimensionality."""
+    """Number of submitted scan parameters, including fixed settings."""
+    num_scan_axes: int
+    """Number of effective axes in the submitted scan plan."""
     run_id: int | None
     """Identifier of the job's latest run, or None if it has not run yet."""
     run_status: str | None
